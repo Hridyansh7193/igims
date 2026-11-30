@@ -637,7 +637,14 @@ export default async function handler(req, res) {
           continue;
         }
         const pType = String(p.notes?.type || '').toLowerCase();
-        if (pType === 'event' || pType === 'accommodation') {
+        const pDesc = String(p.description || p.notes?.description || '').toLowerCase();
+        if (
+          pType === 'event' ||
+          pType === 'accommodation' ||
+          pDesc.includes('accommodation') ||
+          pDesc.includes('girls lodgings') ||
+          pDesc.includes('boys hostel')
+        ) {
           skipped += 1;
           continue;
         }
@@ -666,7 +673,14 @@ export default async function handler(req, res) {
           const payment = chunk[i];
           const order = orderResults[i].status === 'fulfilled' ? orderResults[i].value : null;
           const oType = String(order?.notes?.type || payment.notes?.type || '').toLowerCase();
-          if (oType === 'event' || oType === 'accommodation') {
+          const oDesc = String(payment.description || order?.notes?.description || '').toLowerCase();
+          if (
+            oType === 'event' ||
+            oType === 'accommodation' ||
+            oDesc.includes('accommodation') ||
+            oDesc.includes('girls lodgings') ||
+            oDesc.includes('boys hostel')
+          ) {
             skipped += 1;
             skippedIds.push(payment.id);
             continue;

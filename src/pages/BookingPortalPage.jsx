@@ -712,6 +712,7 @@ export default function BookingPortalPage({ setPage }) {
         contact: leadForm.phone_number,
       },
       notes: {
+        type: 'basic_registration',
         source: 'booking_portal',
         booked_by: session?.username || 'booking_desk',
         promo_code: appliedPromo ? appliedPromo.code : '',

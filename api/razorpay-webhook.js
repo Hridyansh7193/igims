@@ -96,7 +96,8 @@ export default async function handler(req, res) {
       throw new Error('payment lookup failed');
     }
 
-    const orderType = order?.notes?.type || payment?.notes?.type || '';
+    const orderType = String(order?.notes?.type || payment?.notes?.type || '').toLowerCase();
+    const descLower = String(payment?.description || order?.notes?.description || '').toLowerCase();
 
     // 1. Event registration order
     if (orderType === 'event') {
@@ -107,8 +108,13 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, mode: 'event' });
     }
 
-    // 2. Accommodation bookings are handled by accommodation flow (ignore unless explicitly BR)
-    if (orderType === 'accommodation') {
+    // 2. Accommodation bookings are handled by accommodation flow (also catch legacy orders lacking notes.type)
+    if (
+      orderType === 'accommodation' ||
+      descLower.includes('accommodation') ||
+      descLower.includes('girls lodgings') ||
+      descLower.includes('boys hostel')
+    ) {
       return res.status(200).json({ ignored: true, reason: 'accommodation handled separately' });
     }
 
