@@ -267,5 +267,88 @@ await runAsyncTest('Blocks finalization writes on Preview pointing to production
   );
 });
 
+await runAsyncTest('buildAuthUserEmailMap preloads users once and reuses shared transporter in batch mode', async () => {
+  resetEnv();
+  const { buildAuthUserEmailMap, finalizeBasicRegistration } = await import('../api/_finalizeBasicRegistration.js');
+  let listCalls = 0;
+  const mockDb = createMockDb();
+  mockDb.auth = {
+    admin: {
+      listUsers: async () => {
+        listCalls += 1;
+        return { data: { users: [{ id: 'uid_batch_1', email: 'batch@example.com' }] }, error: null };
+      },
+    },
+  };
+  const authMap = await buildAuthUserEmailMap(mockDb);
+  assert.equal(listCalls, 1);
+  assert.equal(authMap.get('batch@example.com'), 'uid_batch_1');
+
+  const sentViaShared = [];
+  const sharedTransporter = {
+    sendMail: async (opts) => {
+      sentViaShared.push(opts.to);
+      return { messageId: '<shared@gmail.com>' };
+    },
+  };
+
+  const res = await finalizeBasicRegistration(mockDb, {
+    payment: { id: 'pay_Batch1', amount: 200000, email: 'batch@example.com', status: 'captured' },
+    authUserEmailMap: authMap,
+    transporter: sharedTransporter,
+    sendEmail: true,
+  });
+
+  assert.equal(listCalls, 1, 'Should use preloaded authUserEmailMap without extra listUsers calls');
+  assert.equal(res.userId, 'uid_batch_1');
+  assert.deepEqual(sentViaShared, ['batch@example.com']);
+});
+
+await runAsyncTest('Issues a separate fresh ticket when a second DIFFERENT razorpay_payment_id shares the same user_id', async () => {
+  resetEnv();
+  const emailMod = await import('../api/_email.js');
+  const sentEmails = [];
+  emailMod.setTestTransportFactory(() => ({
+    sendMail: async (opts) => {
+      sentEmails.push(opts.to);
+      return { messageId: `<multi_${sentEmails.length}@gmail.com>` };
+    },
+  }));
+
+  const db = createMockDb({
+    tickets: [
+      {
+        id: 'tkt_first',
+        ticket_number: 'CRX26-BR-6004',
+        user_id: 'uid_shared',
+        attendee_name: 'Saurav Singh',
+        attendee_email: 'saurav@example.com',
+        qr_token: 'CRX26_FIRST',
+        pass_type: 'BASIC_REGISTRATION_PRONITES',
+        metadata: { razorpay_payment_id: 'pay_FirstPayment' },
+      },
+    ],
+  });
+
+  const { finalizeBasicRegistration } = await import('../api/_finalizeBasicRegistration.js');
+  const res = await finalizeBasicRegistration(db, {
+    userIdHint: 'uid_shared',
+    payment: {
+      id: 'pay_SecondPayment',
+      amount: 200000,
+      email: 'lav@example.com',
+      notes: { name: 'Lav Kumar', college: 'PMCH' },
+      status: 'captured',
+    },
+    sendEmail: true,
+  });
+
+  emailMod.setTestTransportFactory(null);
+  assert.equal(res.alreadyRecorded, false);
+  assert.equal(db.store.tickets.length, 2, 'Second payment should create its own ticket row');
+  assert.notEqual(db.store.tickets[1].ticket_number, 'CRX26-BR-6004');
+  assert.deepEqual(sentEmails, ['lav@example.com']);
+});
+
 Object.assign(process.env, origEnv);
 console.log('\n=== ALL BR FINALIZATION TESTS COMPLETED ===');

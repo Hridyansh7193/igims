@@ -145,6 +145,16 @@ export async function bookAccommodationWithRazorpay({
         email,
         contact: phone,
       },
+      notes: {
+        type: 'accommodation',
+        booking_id: bookingId,
+        user_id: user.id,
+        gender: gender || 'BOYS',
+        num_days: String(numDays),
+        email,
+        phone,
+        college,
+      },
       onSuccess: async (rzpRes) => {
         try {
           const bookingRecord = await saveAccommodationBooking(user.id, {

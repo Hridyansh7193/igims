@@ -116,8 +116,18 @@ export default async function handler(req, res) {
     if (noteUserId && noteUserId !== user.id) {
       return res.status(403).json({ verified: false, error: 'This payment belongs to a different account.' });
     }
-    if ((order?.notes?.type || payment.notes?.type) === 'event') {
+    const pType = String(order?.notes?.type || payment.notes?.type || '').toLowerCase();
+    const pDesc = String(payment.description || order?.notes?.description || '').toLowerCase();
+    if (pType === 'event') {
       return res.status(400).json({ verified: false, error: 'This Payment ID is for a specific event, not Basic Registration.' });
+    }
+    if (
+      pType === 'accommodation' ||
+      pDesc.includes('accommodation') ||
+      pDesc.includes('girls lodgings') ||
+      pDesc.includes('boys hostel')
+    ) {
+      return res.status(400).json({ verified: false, error: 'This Payment ID is for Accommodation, not Basic Registration.' });
     }
 
     // Check if this payment ID is already linked to another user
