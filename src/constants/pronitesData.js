@@ -13,7 +13,7 @@ export const NIGHTS = [
     date: 'December 19, 2026',
     title: 'The Marquee Evening',
     text: 'The biggest evening of the fest, split into two signature acts: live Bollywood music first, followed by the grand Fashion Show.',
-    lineup: ['Part 1 · Bollywood', 'Part 2 · Fashion Show'],
+    lineup: ['Part 1 · Bollywood Singer', 'Part 2 · Fashion Show'],
   },
   {
     key: 'pro',
@@ -39,14 +39,16 @@ export const DAY_LINEUP = [
   {
     no: '02',
     tag: 'Day 2',
-    name: 'Bollywood & Fashion Show',
+    name: 'Bollywood Singer & Fashion Show',
     role: 'December 19, 2026',
     text: 'The marquee evening of Cerebrexia is divided into two back-to-back stage showcases:',
     img: 'dance',
+    video: '/pronite-day2.mp4',
+    poster: '/pronite-day2-poster.webp',
     subparts: [
       {
         part: 'Part 1',
-        title: 'Bollywood',
+        title: 'Bollywood Singer',
         subtitle: 'Live Concert Performance',
         text: 'A headline Bollywood singer takes the main stage with chart-topping hits and full live concert energy.',
       },
