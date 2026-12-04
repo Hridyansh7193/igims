@@ -32,6 +32,7 @@ import dharoharImg from '../assets/eventcards/dharohar.webp';
 import gotTalentImg from '../assets/eventcards/got-talent.webp';
 import abhinayImg from '../assets/eventcards/abhinay.webp';
 import venustImg from '../assets/eventcards/venust.webp';
+import promNightImg from '../assets/eventcards/prom-night.webp';
 import stardustImg from '../assets/eventcards/stardust.webp';
 import nazariyaImg from '../assets/eventcards/nazariya.webp';
 import cinematicaImg from '../assets/eventcards/cinematica.webp';
@@ -82,7 +83,7 @@ export const EVENT_IMAGES = {
   'Got Talent': { src: gotTalentImg, pos: '50% 30%' },
   'Abhinay': { src: abhinayImg, pos: '65% 50%' },
   'Venust (Fashion Show)': { src: venustImg, pos: '50% 35%' },
-  'The Desi Soiree!! (Prom Night 26)': { src: venustImg, pos: '50% 35%' },
+  'The Desi Soiree!! (Prom Night 26)': { src: promNightImg, pos: '50% 25%' },
   'Stardust (Bollywood Recreation)': { src: stardustImg, pos: '50% 20%' },
   'Nazariya (Photography)': { src: nazariyaImg, pos: '50% 40%' },
   'Cinematica (Film Making)': { src: cinematicaImg, pos: '38% 50%' },
