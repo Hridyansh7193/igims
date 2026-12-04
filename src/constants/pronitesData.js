@@ -43,8 +43,6 @@ export const DAY_LINEUP = [
     role: 'December 19, 2026',
     text: 'The marquee evening of Cerebrexia is divided into two back-to-back stage showcases:',
     img: 'dance',
-    video: '/pronite-day2.mp4',
-    poster: '/pronite-day2-poster.webp',
     subparts: [
       {
         part: 'Part 1',
@@ -67,5 +65,7 @@ export const DAY_LINEUP = [
     role: 'December 20, 2026',
     text: 'The final night closes the fest with one more Bollywood singer performance and a DJ-led finale.',
     img: 'bands',
+    video: '/pronite-day3.mp4',
+    poster: '/pronite-day3-poster.webp',
   },
 ];
