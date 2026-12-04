@@ -107,10 +107,15 @@ export default function BookingPortalPage({ setPage }) {
   const [resendStatusMap, setResendStatusMap] = useState({});
   const [bulkResendLoading, setBulkResendLoading] = useState(false);
   const [bulkResendStatus, setBulkResendStatus] = useState(null);
+  const [bulkAssignEmailsInput, setBulkAssignEmailsInput] = useState('');
+  const [showBulkAssignBar, setShowBulkAssignBar] = useState(false);
   const [editEmailMap, setEditEmailMap] = useState({});
   const [showEditEmailMap, setShowEditEmailMap] = useState({});
   const [verifyQRs, setVerifyQRs] = useState({});
   const [showMissingModal, setShowMissingModal] = useState(false);
+  const [missingBulkEmails, setMissingBulkEmails] = useState('');
+  const [showQuickGroupEmails, setShowQuickGroupEmails] = useState(true);
+  const [groupBulkEmailsInput, setGroupBulkEmailsInput] = useState('');
   const buildDefaultMissingForm = (overrides = {}) => ({
     razorpay_payment_id: '',
     attendee_name: '',
@@ -120,7 +125,7 @@ export default function BookingPortalPage({ setPage }) {
     promo_code: '',
     amount_paid: 2000,
     pass_count: 1,
-    use_same_details: true,
+    use_same_details: false,
     allow_additional: false,
     members: [],
     ...overrides,
@@ -398,9 +403,16 @@ export default function BookingPortalPage({ setPage }) {
   const openMissingPassModal = (overrides = {}) => {
     setMissingError(null);
     setMissingMessage(null);
+    setMissingBulkEmails('');
     setMissingForm(buildDefaultMissingForm(overrides));
     setShowMissingModal(true);
   };
+
+  const parseBulkEmailList = (raw) =>
+    String(raw || '')
+      .split(/[\s,;]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s));
 
   const updateMissingPassCount = (rawCount) => {
     const parsed = Math.min(50, Math.max(1, Number.parseInt(rawCount, 10) || 1));
@@ -417,10 +429,26 @@ export default function BookingPortalPage({ setPage }) {
     });
   };
 
-  // Handle Bulk Resend All Passes for a Payment / Search Group
+  // Handle Bulk Resend All Passes for a Payment / Search Group (supports per-pass email overrides)
   const handleResendAllPasses = async (razorpayPaymentId, ticketList = []) => {
     const ticketNumbers = (ticketList || []).map((t) => t.ticket_number).filter(Boolean);
     if (!razorpayPaymentId && ticketNumbers.length === 0) return;
+
+    const emailOverrides = {};
+    for (const t of ticketList || []) {
+      const candidateEmail = (editEmailMap[t.ticket_number] ?? '').trim().toLowerCase();
+      if (candidateEmail) {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidateEmail)) {
+          setBulkResendStatus({
+            success: false,
+            message: `Invalid email "${candidateEmail}" on ticket ${t.ticket_number}.`,
+          });
+          return;
+        }
+        emailOverrides[t.ticket_number] = candidateEmail;
+      }
+    }
+
     setBulkResendLoading(true);
     setBulkResendStatus(null);
     try {
@@ -434,6 +462,7 @@ export default function BookingPortalPage({ setPage }) {
           action: 'resend-all-passes',
           razorpay_payment_id: razorpayPaymentId || undefined,
           ticket_numbers: ticketNumbers,
+          email_overrides: emailOverrides,
         }),
       });
       const data = await res.json();
@@ -447,22 +476,37 @@ export default function BookingPortalPage({ setPage }) {
           success: true,
           message: data.message || `Sent ${data.sent_count || ticketNumbers.length} pass email(s).`,
         });
-        if (Array.isArray(data.per_ticket)) {
+
+        const updatedEmailsByTicket = {};
+        if (data.per_ticket && typeof data.per_ticket === 'object' && !Array.isArray(data.per_ticket)) {
           setResendStatusMap((prev) => {
             const next = { ...prev };
-            data.per_ticket.forEach((item) => {
-              if (!item?.ticket_number) return;
-              next[item.ticket_number] = {
-                success: !!item.sent || !!item.suppressed,
-                message: item.suppressed
-                  ? `Email queued (preview suppressed) for ${item.to}`
-                  : item.sent
-                    ? `Pass re-sent to ${item.to}`
-                    : item.error || 'Failed to send',
+            Object.entries(data.per_ticket).forEach(([tn, item]) => {
+              if (!tn || !item) return;
+              if (item.email) updatedEmailsByTicket[tn] = item.email;
+              next[tn] = {
+                success: !!item.success,
+                message: item.message || (item.success ? 'Sent' : 'Failed to send'),
               };
             });
             return next;
           });
+        }
+
+        if (Object.keys(updatedEmailsByTicket).length > 0 && searchResult?.tickets) {
+          setSearchResult((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  tickets: (prev.tickets || []).map((t) =>
+                    updatedEmailsByTicket[t.ticket_number]
+                      ? { ...t, attendee_email: updatedEmailsByTicket[t.ticket_number] }
+                      : t
+                  ),
+                }
+              : prev
+          );
+          setShowEditEmailMap({});
         }
       }
     } catch (err) {
@@ -476,22 +520,29 @@ export default function BookingPortalPage({ setPage }) {
   const handleIssueMissingPass = async (e) => {
     if (e) e.preventDefault();
     if (!missingForm.razorpay_payment_id.trim() || !missingForm.attendee_name.trim() || !missingForm.attendee_email.trim()) {
-      setMissingError('Please fill in Payment ID, Attendee Name, and Email.');
+      setMissingError('Please fill in Payment ID, Attendee Name, and Lead Email.');
       return;
     }
     const count = Math.min(50, Math.max(1, Number.parseInt(missingForm.pass_count, 10) || 1));
-    const customMembers =
-      !missingForm.use_same_details && count > 1
-        ? Array.from({ length: count }, (_, idx) => {
-            const m = missingForm.members?.[idx] || {};
-            return {
-              name: (m.name || '').trim() || missingForm.attendee_name.trim(),
-              email: (m.email || '').trim() || missingForm.attendee_email.trim(),
-              phone: (m.phone || '').trim() || missingForm.attendee_phone.trim(),
-              college: (m.college || '').trim() || missingForm.attendee_college.trim(),
-            };
-          })
-        : undefined;
+
+    let customMembers;
+    if (!missingForm.use_same_details && count > 1) {
+      customMembers = [];
+      for (let idx = 0; idx < count; idx++) {
+        const m = missingForm.members?.[idx] || {};
+        const rowEmail = (m.email || '').trim().toLowerCase();
+        if (rowEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rowEmail)) {
+          setMissingError(`Pass #${idx + 1} has an invalid email address: "${rowEmail}".`);
+          return;
+        }
+        customMembers.push({
+          name: (m.name || '').trim() || missingForm.attendee_name.trim(),
+          email: rowEmail || missingForm.attendee_email.trim().toLowerCase(),
+          phone: (m.phone || '').trim() || missingForm.attendee_phone.trim(),
+          college: (m.college || '').trim() || missingForm.attendee_college.trim(),
+        });
+      }
+    }
 
     setMissingLoading(true);
     setMissingError(null);
@@ -1723,9 +1774,26 @@ export default function BookingPortalPage({ setPage }) {
                     const matchedTickets = searchResult.tickets || [];
                     const primaryPayId =
                       searchResult.reconciliations?.[0]?.razorpay_payment_id ||
+                      matchedTickets.find((t) => t.metadata?.razorpay_payment_id || t.razorpay_payment_id)?.metadata?.razorpay_payment_id ||
                       matchedTickets.find((t) => t.razorpay_payment_id)?.razorpay_payment_id ||
                       (searchQuery.trim().startsWith('pay_') ? searchQuery.trim() : '');
                     const leadTicket = matchedTickets[0] || {};
+                    const applyBulkEmailsToMatched = () => {
+                      const emails = parseBulkEmailList(bulkAssignEmailsInput);
+                      if (emails.length === 0) return;
+                      const nextEditMap = { ...editEmailMap };
+                      const nextShowMap = { ...showEditEmailMap };
+                      matchedTickets.forEach((t, idx) => {
+                        const target = emails[idx] || emails[emails.length - 1];
+                        if (target) {
+                          nextEditMap[t.ticket_number] = target;
+                          nextShowMap[t.ticket_number] = true;
+                        }
+                      });
+                      setEditEmailMap(nextEditMap);
+                      setShowEditEmailMap(nextShowMap);
+                    };
+
                     return (
                       <>
                         <div
@@ -1751,7 +1819,7 @@ export default function BookingPortalPage({ setPage }) {
                                     attendee_name: leadTicket.attendee_name || '',
                                     attendee_email: leadTicket.attendee_email || '',
                                     attendee_phone: leadTicket.attendee_phone || '',
-                                    attendee_college: leadTicket.college || '',
+                                    attendee_college: leadTicket.attendee_college || leadTicket.college || '',
                                     allow_additional: matchedTickets.length > 0,
                                     pass_count: 1,
                                   })
@@ -1772,6 +1840,36 @@ export default function BookingPortalPage({ setPage }) {
                             {matchedTickets.length > 1 && (
                               <button
                                 type="button"
+                                onClick={() => {
+                                  const nextShow = {};
+                                  const nextEdit = { ...editEmailMap };
+                                  const allOpen = matchedTickets.every((t) => !!showEditEmailMap[t.ticket_number]);
+                                  matchedTickets.forEach((t) => {
+                                    nextShow[t.ticket_number] = !allOpen;
+                                    if (!nextEdit[t.ticket_number] && t.attendee_email) {
+                                      nextEdit[t.ticket_number] = t.attendee_email;
+                                    }
+                                  });
+                                  setEditEmailMap(nextEdit);
+                                  setShowEditEmailMap(nextShow);
+                                  setShowBulkAssignBar((v) => !allOpen || !v);
+                                }}
+                                className="crx-btn"
+                                style={{
+                                  padding: '8px 14px',
+                                  fontSize: 11,
+                                  fontWeight: 700,
+                                  background: 'rgba(255, 255, 255, 0.08)',
+                                  border: '1px solid rgba(255, 255, 255, 0.25)',
+                                  color: '#fff',
+                                }}
+                              >
+                                ASSIGN DIFFERENT EMAILS
+                              </button>
+                            )}
+                            {matchedTickets.length > 1 && (
+                              <button
+                                type="button"
                                 disabled={bulkResendLoading}
                                 onClick={() => handleResendAllPasses(primaryPayId, matchedTickets)}
                                 className="crx-btn gold"
@@ -1784,6 +1882,59 @@ export default function BookingPortalPage({ setPage }) {
                             )}
                           </div>
                         </div>
+
+                        {matchedTickets.length > 1 && showBulkAssignBar && (
+                          <div
+                            style={{
+                              marginBottom: 16,
+                              padding: 14,
+                              borderRadius: 12,
+                              background: 'rgba(212, 175, 55, 0.08)',
+                              border: '1px solid rgba(212, 175, 55, 0.3)',
+                            }}
+                          >
+                            <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--crx-gold, #D4AF37)', marginBottom: 6 }}>
+                              ASSIGN DIFFERENT EMAIL IDs ACROSS ALL {matchedTickets.length} PASSES (THEN CLICK RESEND ALL)
+                            </div>
+                            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                              <input
+                                type="text"
+                                value={bulkAssignEmailsInput}
+                                onChange={(e) => setBulkAssignEmailsInput(e.target.value)}
+                                placeholder="Paste comma/space-separated emails (e.g. user1@gmail.com, user2@gmail.com, ...)"
+                                style={{
+                                  flex: 1,
+                                  minWidth: 240,
+                                  padding: '8px 12px',
+                                  borderRadius: 8,
+                                  background: 'rgba(0,0,0,0.65)',
+                                  border: '1px solid rgba(255,255,255,0.2)',
+                                  color: '#fff',
+                                  fontSize: 12,
+                                  outline: 'none',
+                                }}
+                              />
+                              <button
+                                type="button"
+                                onClick={applyBulkEmailsToMatched}
+                                className="crx-btn"
+                                style={{
+                                  padding: '8px 14px',
+                                  fontSize: 11,
+                                  fontWeight: 700,
+                                  background: 'rgba(212, 175, 55, 0.2)',
+                                  border: '1px solid rgba(212, 175, 55, 0.45)',
+                                  color: 'var(--crx-gold, #D4AF37)',
+                                }}
+                              >
+                                FILL PASS CARDS →
+                              </button>
+                            </div>
+                            <p style={{ margin: '6px 0 0', fontSize: 11, color: 'var(--muted)' }}>
+                              You can also edit any card&apos;s Delivery Email box directly below, then click <strong>RESEND ALL ({matchedTickets.length}) PASSES</strong> to save the new emails and send each pass to its own email ID.
+                            </p>
+                          </div>
+                        )}
 
                         {bulkResendStatus && (
                           <div
@@ -1901,7 +2052,7 @@ export default function BookingPortalPage({ setPage }) {
                                 }
                                 style={{ background: 'none', border: 'none', color: 'var(--crx-gold, #D4AF37)', fontSize: 11, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 3 }}
                               >
-                                <Edit2 size={10} /> {isEditingEmail ? 'Close' : 'Fix Typo'}
+                                <Edit2 size={10} /> {isEditingEmail ? 'Close' : 'Change Email'}
                               </button>
                             </div>
 
@@ -2381,13 +2532,13 @@ export default function BookingPortalPage({ setPage }) {
                       style={{
                         padding: 12,
                         borderRadius: 10,
-                        background: 'rgba(0,0,0,0.4)',
-                        border: '1px solid rgba(255,255,255,0.12)',
+                        background: 'rgba(0,0,0,0.45)',
+                        border: '1px solid rgba(212, 175, 55, 0.25)',
                       }}
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                        <span style={{ fontSize: 11, fontWeight: 700, color: '#fff' }}>
-                          ATTENDEE DETAILS FOR {missingForm.pass_count} PASSES
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                        <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--crx-gold, #D4AF37)' }}>
+                          RECIPIENT EMAILS &amp; DETAILS FOR {missingForm.pass_count} PASSES
                         </span>
                         <button
                           type="button"
@@ -2409,8 +2560,8 @@ export default function BookingPortalPage({ setPage }) {
                           }}
                         >
                           {missingForm.use_same_details
-                            ? 'ENTER SEPARATE DETAILS PER PASS'
-                            : 'USE LEAD DETAILS FOR ALL'}
+                            ? 'ENTER SEPARATE EMAILS PER PASS'
+                            : 'SEND ALL TO LEAD EMAIL ONLY'}
                         </button>
                       </div>
 
@@ -2421,85 +2572,142 @@ export default function BookingPortalPage({ setPage }) {
                           <strong style={{ color: '#fff' }}>{missingForm.attendee_email || 'Lead Email'}</strong>.
                         </p>
                       ) : (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 220, overflowY: 'auto' }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                          {/* Quick Paste Multiple Emails Bar */}
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                            <input
+                              type="text"
+                              value={missingBulkEmails}
+                              onChange={(e) => setMissingBulkEmails(e.target.value)}
+                              placeholder="Quick paste emails (comma/space separated) e.g. a@gmail.com, b@gmail.com..."
+                              style={{
+                                flex: 1,
+                                minWidth: 200,
+                                padding: '6px 9px',
+                                borderRadius: 6,
+                                background: 'rgba(0,0,0,0.7)',
+                                border: '1px solid rgba(255,255,255,0.18)',
+                                color: '#fff',
+                                fontSize: 11,
+                                outline: 'none',
+                              }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const parsed = parseBulkEmailList(missingBulkEmails);
+                                if (parsed.length === 0) return;
+                                const count = Number(missingForm.pass_count) || 1;
+                                setMissingForm((prev) => {
+                                  const nextMembers = Array.from({ length: count }, (__, i) => ({
+                                    name: prev.members?.[i]?.name || '',
+                                    email: parsed[i] || prev.members?.[i]?.email || '',
+                                    phone: prev.members?.[i]?.phone || '',
+                                    college: prev.members?.[i]?.college || '',
+                                  }));
+                                  return {
+                                    ...prev,
+                                    attendee_email: prev.attendee_email || parsed[0] || '',
+                                    members: nextMembers,
+                                  };
+                                });
+                              }}
+                              style={{
+                                padding: '6px 10px',
+                                borderRadius: 6,
+                                fontSize: 10,
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                background: 'rgba(212, 175, 55, 0.22)',
+                                border: '1px solid rgba(212, 175, 55, 0.45)',
+                                color: 'var(--crx-gold, #D4AF37)',
+                              }}
+                            >
+                              APPLY EMAILS
+                            </button>
+                          </div>
+
                           <p style={{ margin: 0, fontSize: 10, color: 'var(--muted)' }}>
-                            Leave Name/Email blank on any row to inherit the Lead Attendee details above.
+                            Enter a different <strong>Email ID</strong> for each pass below (leave any row blank to fall back to Lead Email).
                           </p>
-                          {Array.from({ length: Number(missingForm.pass_count) }, (_, idx) => {
-                            const row = missingForm.members?.[idx] || {};
-                            const updateRow = (field, val) => {
-                              setMissingForm((prev) => {
-                                const nextMembers = Array.from({ length: Number(prev.pass_count) || 1 }, (__, i) => ({
-                                  name: prev.members?.[i]?.name || '',
-                                  email: prev.members?.[i]?.email || '',
-                                  phone: prev.members?.[i]?.phone || '',
-                                  college: prev.members?.[i]?.college || '',
-                                }));
-                                nextMembers[idx] = { ...nextMembers[idx], [field]: val };
-                                return { ...prev, members: nextMembers };
-                              });
-                            };
-                            return (
-                              <div
-                                key={idx}
-                                style={{
-                                  display: 'grid',
-                                  gridTemplateColumns: '64px 1fr 1fr 110px',
-                                  gap: 6,
-                                  alignItems: 'center',
-                                }}
-                              >
-                                <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--crx-gold, #D4AF37)' }}>
-                                  Pass #{idx + 1}
-                                </span>
-                                <input
-                                  type="text"
-                                  placeholder={missingForm.attendee_name || `Attendee ${idx + 1}`}
-                                  value={row.name || ''}
-                                  onChange={(e) => updateRow('name', e.target.value)}
+
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 230, overflowY: 'auto' }}>
+                            {Array.from({ length: Number(missingForm.pass_count) }, (_, idx) => {
+                              const row = missingForm.members?.[idx] || {};
+                              const updateRow = (field, val) => {
+                                setMissingForm((prev) => {
+                                  const nextMembers = Array.from({ length: Number(prev.pass_count) || 1 }, (__, i) => ({
+                                    name: prev.members?.[i]?.name || '',
+                                    email: prev.members?.[i]?.email || '',
+                                    phone: prev.members?.[i]?.phone || '',
+                                    college: prev.members?.[i]?.college || '',
+                                  }));
+                                  nextMembers[idx] = { ...nextMembers[idx], [field]: val };
+                                  return { ...prev, members: nextMembers };
+                                });
+                              };
+                              return (
+                                <div
+                                  key={idx}
                                   style={{
-                                    padding: '6px 8px',
-                                    borderRadius: 6,
-                                    background: 'rgba(0,0,0,0.65)',
-                                    border: '1px solid rgba(255,255,255,0.15)',
-                                    color: '#fff',
-                                    fontSize: 11,
-                                    outline: 'none',
+                                    display: 'grid',
+                                    gridTemplateColumns: '60px 1fr 1.2fr 105px',
+                                    gap: 6,
+                                    alignItems: 'center',
                                   }}
-                                />
-                                <input
-                                  type="email"
-                                  placeholder={missingForm.attendee_email || 'email@gmail.com'}
-                                  value={row.email || ''}
-                                  onChange={(e) => updateRow('email', e.target.value)}
-                                  style={{
-                                    padding: '6px 8px',
-                                    borderRadius: 6,
-                                    background: 'rgba(0,0,0,0.65)',
-                                    border: '1px solid rgba(255,255,255,0.15)',
-                                    color: '#fff',
-                                    fontSize: 11,
-                                    outline: 'none',
-                                  }}
-                                />
-                                <input
-                                  type="tel"
-                                  placeholder={missingForm.attendee_phone || 'Phone'}
-                                  value={row.phone || ''}
-                                  onChange={(e) => updateRow('phone', e.target.value)}
-                                  style={{
-                                    padding: '6px 8px',
-                                    borderRadius: 6,
-                                    background: 'rgba(0,0,0,0.65)',
-                                    border: '1px solid rgba(255,255,255,0.15)',
-                                    color: '#fff',
-                                    fontSize: 11,
-                                    outline: 'none',
-                                  }}
-                                />
-                              </div>
-                            );
-                          })}
+                                >
+                                  <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--crx-gold, #D4AF37)' }}>
+                                    Pass #{idx + 1}
+                                  </span>
+                                  <input
+                                    type="text"
+                                    placeholder={missingForm.attendee_name || `Attendee ${idx + 1}`}
+                                    value={row.name || ''}
+                                    onChange={(e) => updateRow('name', e.target.value)}
+                                    style={{
+                                      padding: '6px 8px',
+                                      borderRadius: 6,
+                                      background: 'rgba(0,0,0,0.65)',
+                                      border: '1px solid rgba(255,255,255,0.15)',
+                                      color: '#fff',
+                                      fontSize: 11,
+                                      outline: 'none',
+                                    }}
+                                  />
+                                  <input
+                                    type="email"
+                                    placeholder={`pass${idx + 1}@gmail.com (or Lead)`}
+                                    value={row.email || ''}
+                                    onChange={(e) => updateRow('email', e.target.value)}
+                                    style={{
+                                      padding: '6px 8px',
+                                      borderRadius: 6,
+                                      background: 'rgba(0,0,0,0.65)',
+                                      border: '1px solid rgba(212, 175, 55, 0.35)',
+                                      color: '#fff',
+                                      fontSize: 11,
+                                      outline: 'none',
+                                    }}
+                                  />
+                                  <input
+                                    type="tel"
+                                    placeholder={missingForm.attendee_phone || 'Phone'}
+                                    value={row.phone || ''}
+                                    onChange={(e) => updateRow('phone', e.target.value)}
+                                    style={{
+                                      padding: '6px 8px',
+                                      borderRadius: 6,
+                                      background: 'rgba(0,0,0,0.65)',
+                                      border: '1px solid rgba(255,255,255,0.15)',
+                                      color: '#fff',
+                                      fontSize: 11,
+                                      outline: 'none',
+                                    }}
+                                  />
+                                </div>
+                              );
+                            })}
+                          </div>
                         </div>
                       )}
                     </div>
@@ -2696,26 +2904,159 @@ export default function BookingPortalPage({ setPage }) {
             {/* Candidate Member Tabs (If Group) */}
             {regType === 'GROUP' && (
               <div style={{ marginBottom: 20 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 10 }}>
                   <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--cream)', textTransform: 'uppercase' }}>
                     Fill Candidate Details
                   </span>
-                  <button
-                    type="button"
-                    onClick={applyLeadCollegeToAll}
+                  <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickGroupEmails((v) => !v)}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: '#86efac',
+                        fontSize: 11,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        textDecoration: 'underline',
+                      }}
+                    >
+                      {showQuickGroupEmails ? 'Hide All Member Emails' : 'Set All Member Emails'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={applyLeadCollegeToAll}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: 'var(--crx-gold, #D4AF37)',
+                        fontSize: 11,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        textDecoration: 'underline',
+                      }}
+                    >
+                      Copy Lead College to All Members &rarr;
+                    </button>
+                  </div>
+                </div>
+
+                {showQuickGroupEmails && (
+                  <div
                     style={{
-                      background: 'none',
-                      border: 'none',
-                      color: 'var(--crx-gold, #D4AF37)',
-                      fontSize: 11,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      textDecoration: 'underline',
+                      marginBottom: 14,
+                      padding: 12,
+                      borderRadius: 12,
+                      background: 'rgba(212, 175, 55, 0.06)',
+                      border: '1px solid rgba(212, 175, 55, 0.25)',
                     }}
                   >
-                    Copy Lead College to All Members &rarr;
-                  </button>
-                </div>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--crx-gold, #D4AF37)', marginBottom: 8 }}>
+                      DELIVERY EMAIL IDs FOR ALL {groupSize} GROUP PASSES
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
+                      <input
+                        type="text"
+                        value={groupBulkEmailsInput}
+                        onChange={(e) => setGroupBulkEmailsInput(e.target.value)}
+                        placeholder="Quick paste emails (comma/space separated) e.g. m1@gmail.com, m2@gmail.com..."
+                        style={{
+                          flex: 1,
+                          minWidth: 220,
+                          padding: '6px 10px',
+                          borderRadius: 6,
+                          background: 'rgba(0,0,0,0.65)',
+                          border: '1px solid rgba(255,255,255,0.18)',
+                          color: '#fff',
+                          fontSize: 11,
+                          outline: 'none',
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const parsed = parseBulkEmailList(groupBulkEmailsInput);
+                          if (parsed.length === 0) return;
+                          if (parsed[0]) {
+                            setLeadForm((prev) => ({ ...prev, email: parsed[0] }));
+                          }
+                          const emptyMember = () => ({
+                            first_name: '',
+                            surname: '',
+                            phone_number: '',
+                            email: '',
+                            college_name: '',
+                            city_of_college: '',
+                            state_of_college: '',
+                          });
+                          setGroupMembers((prev) => {
+                            const targetLen = Math.max(prev.length, groupSize - 1, parsed.length - 1);
+                            return Array.from({ length: targetLen }, (_, idx) => ({
+                              ...(prev[idx] || emptyMember()),
+                              email: parsed[idx + 1] || prev[idx]?.email || '',
+                            }));
+                          });
+                        }}
+                        style={{
+                          padding: '6px 12px',
+                          borderRadius: 6,
+                          background: 'rgba(212, 175, 55, 0.2)',
+                          border: '1px solid rgba(212, 175, 55, 0.45)',
+                          color: 'var(--crx-gold, #D4AF37)',
+                          fontSize: 11,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        APPLY EMAILS
+                      </button>
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 8, maxHeight: 190, overflowY: 'auto' }}>
+                      {Array.from({ length: groupSize }).map((_, idx) => {
+                        const isM1 = idx === 0;
+                        const val = isM1 ? leadForm.email : groupMembers[idx - 1]?.email || '';
+                        const nameLabel = isM1
+                          ? `${leadForm.first_name || 'Member 1'} (Lead)`
+                          : `${groupMembers[idx - 1]?.first_name || `Member ${idx + 1}`}`;
+                        return (
+                          <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--crx-gold, #D4AF37)', minWidth: 68, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              M{idx + 1}: {nameLabel}
+                            </span>
+                            <input
+                              type="email"
+                              placeholder={isM1 ? 'lead@gmail.com' : `member${idx + 1}@gmail.com`}
+                              value={val}
+                              onChange={(e) => {
+                                const nextEmail = e.target.value;
+                                if (isM1) {
+                                  setLeadForm((prev) => ({ ...prev, email: nextEmail }));
+                                } else {
+                                  setGroupMembers((prev) => {
+                                    const copy = [...prev];
+                                    copy[idx - 1] = { ...copy[idx - 1], email: nextEmail };
+                                    return copy;
+                                  });
+                                }
+                              }}
+                              style={{
+                                flex: 1,
+                                padding: '6px 8px',
+                                borderRadius: 6,
+                                background: 'rgba(0,0,0,0.6)',
+                                border: '1px solid rgba(255,255,255,0.18)',
+                                color: '#fff',
+                                fontSize: 11,
+                                outline: 'none',
+                              }}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 <div style={{ display: 'flex', gap: 6, overflowX: 'auto', paddingBottom: 6 }}>
                   {Array.from({ length: groupSize }).map((_, idx) => (

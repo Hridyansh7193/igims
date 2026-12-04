@@ -301,22 +301,36 @@ export default async function handler(req, res) {
         } catch (_) { }
       }
 
-      // 5. Asynchronously dispatch ticket emails with QR codes to delegates
+      // 5. Dispatch ticket emails directly via pooled Gmail SMTP (each candidate to their own email)
       const origin = req.headers.origin || (req.headers.host ? `https://${req.headers.host}` : 'https://www.cerebrexiaigims.com');
-      Promise.allSettled(
-        ticketsList.map(async (t) => {
-          if (!t.attendee_email) return;
+      let portalMailTransporter = null;
+      let sentCount = 0;
+      let suppressedCount = 0;
+      try {
+        if (getGmailConfig().configured) {
           try {
-            await fetch(`${origin}/api/send-ticket-email`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ ticket: t, group_size: totalCount }),
-            });
-          } catch (mailErr) {
-            console.warn('[portal-booking] email dispatch notice:', mailErr.message);
+            portalMailTransporter = createGmailTransporter({ pool: true });
+          } catch (_) {}
+        }
+        const emailResults = await Promise.allSettled(
+          ticketsList.map((t) => {
+            if (!t.attendee_email || !String(t.attendee_email).includes('@')) {
+              return Promise.resolve({ success: false, skipped: true });
+            }
+            return sendTicketEmailDirect(t, totalCount, { transporter: portalMailTransporter });
+          })
+        );
+        for (const r of emailResults) {
+          if (r.status === 'fulfilled' && r.value?.success) {
+            if (r.value.suppressed) suppressedCount += 1;
+            else sentCount += 1;
           }
-        })
-      ).catch(() => { });
+        }
+      } catch (mailErr) {
+        console.warn('[portal-booking] email dispatch notice:', mailErr.message);
+      } finally {
+        try { portalMailTransporter?.close?.(); } catch (_) {}
+      }
 
       // 6. Sync to Google Sheets
       try {
@@ -339,6 +353,8 @@ export default async function handler(req, res) {
         booking_id: bookingId,
         tickets: ticketsList,
         ticket_numbers: generatedTicketNumbers,
+        emails_sent: sentCount,
+        emails_suppressed: suppressedCount,
         message: `Successfully booked ${totalCount} Basic Registration pass${totalCount > 1 ? 'es' : ''}! Official QR passes issued.`,
       });
     } catch (err) {
@@ -472,13 +488,17 @@ export default async function handler(req, res) {
     }
   }
 
-  // 6B. ACTION: RESEND ALL TICKET EMAILS FOR A PAYMENT ID OR TICKET LIST
+  // 6B. ACTION: RESEND ALL TICKET EMAILS FOR A PAYMENT ID OR TICKET LIST (WITH PER-TICKET EMAIL OVERRIDES)
   if (req.method === 'POST' && req.body?.action === 'resend-all-passes') {
-    const { razorpay_payment_id, ticket_numbers } = req.body || {};
+    const { razorpay_payment_id, ticket_numbers, email_overrides } = req.body || {};
     const cleanPayId = String(razorpay_payment_id || '').trim();
     const list = Array.isArray(ticket_numbers)
       ? ticket_numbers.map((t) => String(t || '').trim()).filter(Boolean)
       : [];
+    const overridesMap =
+      email_overrides && typeof email_overrides === 'object' && !Array.isArray(email_overrides)
+        ? email_overrides
+        : {};
 
     if (!cleanPayId && list.length === 0) {
       return res.status(400).json({ error: 'Provide either razorpay_payment_id or ticket_numbers.' });
@@ -502,6 +522,40 @@ export default async function handler(req, res) {
       return res.status(404).json({ error: 'No tickets found to resend.' });
     }
 
+    // Apply any per-ticket email overrides cleanly before sending
+    let anyEmailUpdated = false;
+    const nowIso = new Date().toISOString();
+    for (const t of ticketsToSend) {
+      const rawOverride = overridesMap[t.ticket_number];
+      if (!rawOverride || typeof rawOverride !== 'string') continue;
+      const cleanOverride = rawOverride.trim().toLowerCase();
+      if (!cleanOverride || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanOverride)) continue;
+      if (cleanOverride !== String(t.attendee_email || '').trim().toLowerCase()) {
+        try {
+          assertSafeDatabaseMutation(SUPABASE_URL);
+          await supabase
+            .from('tickets')
+            .update({ attendee_email: cleanOverride, updated_at: nowIso })
+            .eq('id', t.id);
+          anyEmailUpdated = true;
+        } catch (_) {}
+        t.attendee_email = cleanOverride;
+      }
+    }
+
+    if (anyEmailUpdated && cleanPayId) {
+      try {
+        assertSafeDatabaseMutation(SUPABASE_URL);
+        await supabase
+          .from('payment_reconciliations')
+          .update({
+            attendee_emails: ticketsToSend.map((t) => String(t.attendee_email || '').trim().toLowerCase()),
+            updated_at: nowIso,
+          })
+          .eq('razorpay_payment_id', cleanPayId);
+      } catch (_) {}
+    }
+
     let pooledTransporter = null;
     try {
       if (getGmailConfig().configured) {
@@ -520,24 +574,35 @@ export default async function handler(req, res) {
       const perTicket = {};
       sendResults.forEach((resItem, idx) => {
         const tn = validTickets[idx].ticket_number;
+        const recipient = validTickets[idx].attendee_email;
         if (resItem.status === 'fulfilled' && resItem.value?.success) {
           if (resItem.value.suppressed) suppressedCount += 1;
           else sentCount += 1;
-          perTicket[tn] = { success: true, message: resItem.value.suppressed ? 'Suppressed on Preview' : `Sent to ${validTickets[idx].attendee_email}` };
+          perTicket[tn] = {
+            success: true,
+            email: recipient,
+            message: resItem.value.suppressed ? `Suppressed on Preview (${recipient})` : `Sent to ${recipient}`,
+          };
         } else {
-          perTicket[tn] = { success: false, message: resItem.reason?.message || resItem.value?.error || 'Failed to send' };
+          perTicket[tn] = {
+            success: false,
+            email: recipient,
+            message: resItem.reason?.message || resItem.value?.error || 'Failed to send',
+          };
         }
       });
 
+      const distinctRecipients = new Set(validTickets.map((t) => t.attendee_email.toLowerCase())).size;
       return res.status(200).json({
         success: true,
         sent_count: sentCount,
         suppressed_count: suppressedCount,
         total_count: ticketsToSend.length,
+        distinct_recipients: distinctRecipients,
         per_ticket: perTicket,
         message: suppressedCount > 0
-          ? `Prepared ${suppressedCount} pass(es) (email suppressed on Preview).`
-          : `Successfully emailed ${sentCount} of ${ticketsToSend.length} pass(es)!`,
+          ? `Prepared ${suppressedCount} pass(es) across ${distinctRecipients} email(s) (suppressed on Preview).`
+          : `Successfully emailed ${sentCount} of ${ticketsToSend.length} pass(es) across ${distinctRecipients} email ID(s)!`,
       });
     } catch (err) {
       return res.status(500).json({ error: 'Bulk resend failed: ' + err.message });
