@@ -1,10 +1,61 @@
+import { createClient } from '@supabase/supabase-js';
 import {
   sanitizeAlphaNumDash,
   checkRateLimit,
   setSecureCorsHeaders,
   getCleanRazorpayKeys,
   isPaymentsEnabled,
+  resolveSupabaseServerKey,
 } from './_security.js';
+
+const SUPABASE_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
+
+/**
+ * Checks whether a user (by user_id or email) already holds an active PAID Basic Registration.
+ * Prevents duplicate Razorpay charges when a Single or Group BR has already been booked.
+ */
+export async function hasExistingPaidBR(db, { userId, email }) {
+  const cleanUid = String(userId || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!db || (!cleanUid && !cleanEmail)) return { exists: false };
+
+  const checks = [];
+
+  if (cleanUid) {
+    checks.push(
+      db.from('basic_registrations').select('id').eq('user_id', cleanUid).eq('payment_status', 'PAID').limit(1)
+    );
+    checks.push(
+      db.from('participants').select('id').eq('user_id', cleanUid).eq('payment_status', 'PAID').limit(1)
+    );
+    checks.push(
+      db.from('tickets').select('id, ticket_number').eq('user_id', cleanUid).eq('payment_status', 'PAID').neq('pass_type', 'EVENT_PASS').limit(1)
+    );
+  }
+
+  if (cleanEmail) {
+    checks.push(
+      db.from('participants').select('id').ilike('email', cleanEmail).eq('payment_status', 'PAID').limit(1)
+    );
+    checks.push(
+      db.from('tickets').select('id, ticket_number').ilike('attendee_email', cleanEmail).eq('payment_status', 'PAID').neq('pass_type', 'EVENT_PASS').limit(1)
+    );
+    checks.push(
+      db.from('payment_reconciliations').select('id').ilike('lead_email', cleanEmail).eq('payment_status', 'PAID').gte('amount_paid', 700).limit(1)
+    );
+    checks.push(
+      db.from('payment_reconciliations').select('id').contains('attendee_emails', [cleanEmail]).eq('payment_status', 'PAID').gte('amount_paid', 700).limit(1)
+    );
+  }
+
+  const results = await Promise.allSettled(checks);
+  for (const r of results) {
+    if (r.status === 'fulfilled' && Array.isArray(r.value?.data) && r.value.data.length > 0) {
+      return { exists: true, ticketNumber: r.value.data[0]?.ticket_number || null };
+    }
+  }
+  return { exists: false };
+}
 
 export default async function handler(req, res) {
   setSecureCorsHeaders(req, res, 'POST, OPTIONS');
@@ -60,6 +111,30 @@ export default async function handler(req, res) {
 
   if (!isPaymentsEnabled()) {
     return res.status(403).json({ error: 'Payments are disabled on this deployment (PAYMENTS_ENABLED=false).' });
+  }
+
+  // Duplicate BR guard: block creating a Razorpay order if user already holds a PAID Basic Registration
+  const noteType = String(safeNotes?.type || '').toLowerCase();
+  const noteSource = String(safeNotes?.source || '').toLowerCase();
+  if (noteType === 'basic_registration' && noteSource !== 'booking_portal') {
+    const supabaseKey = resolveSupabaseServerKey();
+    if (SUPABASE_URL && supabaseKey) {
+      try {
+        const db = createClient(SUPABASE_URL, supabaseKey);
+        const dup = await hasExistingPaidBR(db, {
+          userId: safeNotes?.user_id,
+          email: safeNotes?.email,
+        });
+        if (dup.exists) {
+          return res.status(409).json({
+            error: `You already hold an active Basic Registration (BR)${dup.ticketNumber ? ` (${dup.ticketNumber})` : ''}. Duplicate BR booking is blocked to prevent double payment.`,
+            already_registered: true,
+          });
+        }
+      } catch (dupErr) {
+        console.warn('[create-razorpay-order] Duplicate BR check notice:', dupErr?.message || dupErr);
+      }
+    }
   }
 
   const { keyId, keySecret, error: keyError } = getCleanRazorpayKeys();

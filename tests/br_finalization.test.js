@@ -17,10 +17,16 @@ function createMockDb(initial = {}) {
       const match = (r) =>
         state.filters.every((f) => {
           if (f.kind === 'eq') return r[f.col] === f.val;
+          if (f.kind === 'neq') return r[f.col] !== f.val;
+          if (f.kind === 'gte') return Number(r[f.col] ?? 0) >= Number(f.val);
           if (f.kind === 'ilike') return String(r[f.col] || '').toLowerCase() === String(f.val || '').toLowerCase();
           if (f.kind === 'contains') {
-            const obj = r[f.col] || {};
-            return Object.entries(f.val).every(([k, v]) => obj[k] === v);
+            const obj = r[f.col];
+            if (Array.isArray(obj) && Array.isArray(f.val)) {
+              return f.val.every((v) => obj.includes(v));
+            }
+            const recObj = obj || {};
+            return Object.entries(f.val).every(([k, v]) => recObj[k] === v);
           }
           return true;
         });
@@ -79,6 +85,8 @@ function createMockDb(initial = {}) {
       upsert(p, opts = {}) { state.op = 'upsert'; state.payload = p; state.conflict = opts.onConflict || null; return b; },
       update(p) { state.op = 'update'; state.payload = p; return b; },
       eq(col, val) { state.filters.push({ kind: 'eq', col, val }); return b; },
+      neq(col, val) { state.filters.push({ kind: 'neq', col, val }); return b; },
+      gte(col, val) { state.filters.push({ kind: 'gte', col, val }); return b; },
       ilike(col, val) { state.filters.push({ kind: 'ilike', col, val }); return b; },
       contains(col, val) { state.filters.push({ kind: 'contains', col, val }); return b; },
       limit() { return b; },
@@ -348,6 +356,40 @@ await runAsyncTest('Issues a separate fresh ticket when a second DIFFERENT razor
   assert.equal(db.store.tickets.length, 2, 'Second payment should create its own ticket row');
   assert.notEqual(db.store.tickets[1].ticket_number, 'CRX26-BR-6004');
   assert.deepEqual(sentEmails, ['lav@example.com']);
+});
+
+await runAsyncTest('hasExistingPaidBR blocks duplicate Single or Group BR order creation for already-paid users and group members', async () => {
+  resetEnv();
+  const { hasExistingPaidBR } = await import('../api/create-razorpay-order.js');
+  const db = createMockDb({
+    tickets: [
+      {
+        id: 'tkt_grp_member',
+        ticket_number: 'CRX26-BR-555123-02',
+        user_id: null,
+        attendee_email: 'groupmember@example.com',
+        pass_type: 'BASIC_REGISTRATION_PRONITES',
+        payment_status: 'PAID',
+      },
+    ],
+    basic_registrations: [
+      {
+        id: 'br_lead',
+        user_id: 'uid_paid_lead',
+        payment_status: 'PAID',
+      },
+    ],
+  });
+
+  const leadCheck = await hasExistingPaidBR(db, { userId: 'uid_paid_lead', email: 'lead@example.com' });
+  assert.equal(leadCheck.exists, true);
+
+  const memberCheck = await hasExistingPaidBR(db, { userId: 'uid_member_new_login', email: 'groupmember@example.com' });
+  assert.equal(memberCheck.exists, true);
+  assert.equal(memberCheck.ticketNumber, 'CRX26-BR-555123-02');
+
+  const freshUserCheck = await hasExistingPaidBR(db, { userId: 'uid_brand_new', email: 'fresh@example.com' });
+  assert.equal(freshUserCheck.exists, false);
 });
 
 Object.assign(process.env, origEnv);

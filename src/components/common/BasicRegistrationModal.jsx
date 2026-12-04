@@ -36,6 +36,7 @@ import {
 } from '../../lib/eventsService';
 import { calculateDefaultGroupOffer } from '../../constants/promoCodes';
 import { validatePromoCodeOnline } from '../../lib/promoService';
+import { fetchUserTickets } from '../../lib/ticketService';
 import { openRazorpayCheckout, RAZORPAY_PAYMENT_PAGE_URL } from '../../lib/razorpay';
 
 const REG_PRICE_PER_PERSON = 2000;
@@ -108,6 +109,7 @@ export default function BasicRegistrationModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [existingBR, setExistingBR] = useState(null);
+  const [existingTickets, setExistingTickets] = useState([]);
   const [checkingExisting, setCheckingExisting] = useState(true);
   const [showRazorpayFallback, setShowRazorpayFallback] = useState(false);
   const [pendingRegistration, setPendingRegistration] = useState(null);
@@ -186,10 +188,14 @@ export default function BasicRegistrationModal({
         return;
       }
       try {
-        const [p, br] = await Promise.all([
+        const [p, br, tkts] = await Promise.all([
           initialProfile ? Promise.resolve(initialProfile) : fetchParticipantProfile(user.id, user.user_metadata),
           fetchBasicRegistration(user.id),
+          fetchUserTickets(user.id, user.email),
         ]);
+        const paidBrTickets = Array.isArray(tkts)
+          ? tkts.filter((t) => t?.pass_type !== 'EVENT_PASS' && (!t?.payment_status || t.payment_status === 'PAID'))
+          : [];
         if (active) {
           if (p) {
             setLeadForm((prev) => ({
@@ -202,13 +208,27 @@ export default function BasicRegistrationModal({
               state_of_college: p.college_state || p.state_of_college || prev.state_of_college,
             }));
           }
-          if (br && br.payment_status === 'PAID') {
-            setExistingBR(br);
-            if (br.registration_type === 'GROUP' && br.group_size) {
+          if (paidBrTickets.length > 0) {
+            setExistingTickets(paidBrTickets);
+          }
+          const hasPaidBR =
+            (br && br.payment_status === 'PAID') ||
+            (p && p.payment_status === 'PAID') ||
+            paidBrTickets.length > 0;
+          if (hasPaidBR) {
+            setExistingBR(
+              (br && br.payment_status === 'PAID')
+                ? br
+                : {
+                    registration_type: paidBrTickets.length > 1 || String(paidBrTickets[0]?.role || '').startsWith('MEMBER') ? 'GROUP' : 'SINGLE',
+                    group_size: Math.max(1, paidBrTickets.length),
+                    payment_status: 'PAID',
+                  }
+            );
+            if (br?.registration_type === 'GROUP' && br.group_size) {
               setRegType('GROUP');
               setGroupSize(Math.min(MAX_GROUP_SIZE, br.group_size));
               if (Array.isArray(br.group_members) && br.group_members.length > 0) {
-                // Filter out LEAD member so they are not duplicated into groupMembers
                 const nonLead = br.group_members.filter((m) => m.role !== 'LEAD');
                 setGroupMembers(nonLead.length > 0 ? nonLead : br.group_members.slice(1));
               }
@@ -423,6 +443,10 @@ export default function BasicRegistrationModal({
   // Submit & Proceed to Final Checkout (Razorpay)
   const handleProceedToCheckout = async (e) => {
     e.preventDefault();
+    if (checkingExisting || existingBR) {
+      setError('You already have an active Basic Registration (BR). Duplicate BR booking is disabled.');
+      return;
+    }
     const valErr = validateForm();
     if (valErr) {
       setError(valErr);
@@ -813,26 +837,57 @@ export default function BasicRegistrationModal({
           </p>
         </div>
 
-        {/* Existing Registration Banner */}
-        {existingBR && (
+        {/* Registration Status Gate: Loading -> Already Registered (Locked) -> Booking Form */}
+        {checkingExisting ? (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, padding: '40px 16px', color: 'var(--crx-text-secondary, #a1a1aa)', fontSize: 13 }}>
+            <Loader2 size={18} style={{ animation: 'spin 1s linear infinite', color: 'var(--crx-gold, #D4AF37)' }} />
+            Verifying your registration status...
+          </div>
+        ) : existingBR ? (
           <div
             style={{
-              background: 'rgba(34, 197, 94, 0.1)',
+              background: 'rgba(34, 197, 94, 0.08)',
               border: '1px solid rgba(34, 197, 94, 0.35)',
-              borderRadius: 12,
-              padding: '12px 16px',
-              marginBottom: 18,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 10,
+              borderRadius: 16,
+              padding: '22px 20px',
+              marginBottom: 8,
             }}
           >
-            <CheckCircle2 size={18} color="#22c55e" style={{ flexShrink: 0 }} />
-            <div style={{ fontSize: 12, color: 'var(--cream, #fff)' }}>
-              <strong>Active Registration Found:</strong> You hold an existing Basic Registration ({existingBR.registration_type === 'GROUP' ? `Group of ${existingBR.group_size}` : 'Single Basic Registration (BR)'}). Updating will refresh your official credentials.
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, marginBottom: 16 }}>
+              <CheckCircle2 size={24} color="#22c55e" style={{ flexShrink: 0, marginTop: 2 }} />
+              <div>
+                <h3 style={{ margin: '0 0 6px', fontSize: 16, fontWeight: 800, color: '#86efac' }}>
+                  Basic Registration Already Active
+                </h3>
+                <p style={{ margin: 0, fontSize: 13, color: 'rgba(255,255,255,0.85)', lineHeight: 1.55 }}>
+                  You already hold a confirmed{' '}
+                  <strong>
+                    {existingBR.registration_type === 'GROUP'
+                      ? `Group Basic Registration (${existingBR.group_size || existingTickets.length || 'Group'} Members)`
+                      : 'Single Basic Registration (BR)'}
+                  </strong>
+                  . Repeat BR bookings and payments are disabled for your account so you cannot be charged twice.
+                </p>
+                {existingTickets.length > 0 && (
+                  <p style={{ margin: '10px 0 0', fontSize: 12, color: 'var(--crx-gold, #D4AF37)', fontFamily: 'monospace' }}>
+                    Pass ID(s): {existingTickets.map((t) => t.ticket_number).join(', ')}
+                  </p>
+                )}
+              </div>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                onClick={onClose}
+                className="crx-btn gold"
+                style={{ padding: '10px 22px', fontSize: 13, fontWeight: 700 }}
+              >
+                Close &amp; View Dashboard Pass
+              </button>
             </div>
           </div>
-        )}
+        ) : (
+        <>
 
         {/* Form Error Banner */}
         {error && (
@@ -2076,9 +2131,11 @@ export default function BasicRegistrationModal({
             </button>
           </div>
         </form>
+        </>
+        )}
 
         {/* Razorpay Interactive Fallback / Simulator Modal (if key is awaiting merchant auth) */}
-        {showRazorpayFallback && (
+        {showRazorpayFallback && !existingBR && (
           <div
             style={{
               position: 'fixed',

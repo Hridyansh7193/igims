@@ -218,6 +218,21 @@ export async function fetchBasicRegistration(userId) {
 export async function saveBasicRegistration(userId, email, formData, checkoutMeta = {}) {
   if (!userId) throw new Error('User authentication required.');
 
+  const paymentStatus = checkoutMeta.payment_status || 'PENDING';
+  if (paymentStatus !== 'PAID') {
+    try {
+      const [{ data: existingBr }, { data: existingPart }] = await Promise.all([
+        supabase.from('basic_registrations').select('payment_status').eq('user_id', userId).maybeSingle(),
+        supabase.from('participants').select('payment_status').eq('user_id', userId).maybeSingle(),
+      ]);
+      if (existingBr?.payment_status === 'PAID' || existingPart?.payment_status === 'PAID') {
+        throw new Error('Your Basic Registration (BR) is already confirmed and paid. Multiple BR bookings are not permitted.');
+      }
+    } catch (guardErr) {
+      if (guardErr?.message?.includes('already confirmed')) throw guardErr;
+    }
+  }
+
   // 1. First ensure single candidate profile in `participants` table
   const profile = await saveParticipantProfile(userId, email, formData);
   const participantId = profile?.id || null;
@@ -231,7 +246,6 @@ export async function saveBasicRegistration(userId, email, formData, checkoutMet
   const finalAmount       = typeof checkoutMeta.final_amount === 'number'
     ? checkoutMeta.final_amount
     : Math.max(0, calculatedSubtotal - discountAmount);
-  const paymentStatus     = checkoutMeta.payment_status || 'PENDING';
   const razorpayPaymentId = checkoutMeta.razorpay_payment_id || null;
   const razorpayOrderId   = checkoutMeta.razorpay_order_id || null;
 

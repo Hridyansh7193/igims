@@ -215,6 +215,11 @@ export default function DashboardPage({ setPage }) {
   };
 
   const handlePayNow = async () => {
+    if (isPaid) {
+      setShowPaymentModal(false);
+      return;
+    }
+
     // If participant profile is missing, route to BasicRegistrationModal so name/phone/college are collected
     if (!participant) {
       setShowPaymentModal(false);
@@ -433,7 +438,7 @@ export default function DashboardPage({ setPage }) {
         </Suspense>
       )}
 
-      {showPaymentModal && (
+      {showPaymentModal && !isPaid && (
         <div
           role="dialog"
           aria-modal="true"
@@ -903,20 +908,26 @@ export default function DashboardPage({ setPage }) {
                             : 'Single Pass'}
                         </span>
                       </div>
-                      <button
-                        onClick={() => setShowBRModal(true)}
-                        style={{
-                          background: 'none',
-                          border: 'none',
-                          color: 'var(--crx-gold, #D4AF37)',
-                          fontSize: 11,
-                          cursor: 'pointer',
-                          textDecoration: 'underline',
-                          padding: 0,
-                        }}
-                      >
-                        Edit Details
-                      </button>
+                      {isPaid ? (
+                        <span style={{ fontSize: 11, color: '#86efac', fontWeight: 700 }}>
+                          Locked / Confirmed
+                        </span>
+                      ) : (
+                        <button
+                          onClick={() => setShowBRModal(true)}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            color: 'var(--crx-gold, #D4AF37)',
+                            fontSize: 11,
+                            cursor: 'pointer',
+                            textDecoration: 'underline',
+                            padding: 0,
+                          }}
+                        >
+                          Edit Details
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>

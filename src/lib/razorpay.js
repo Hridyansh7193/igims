@@ -128,8 +128,8 @@ export async function openRazorpayCheckout({
     if (orderRes.ok) {
       orderId = orderData.order_id;
       serverKeyId = orderData.key_id || null;
-    } else if (orderRes.status === 403 || orderRes.status === 500) {
-      alert(orderData.error || 'Payment gateway is unavailable in this environment.');
+    } else {
+      alert(orderData.error || 'Payment checkout was blocked or could not be initialized.');
       if (onDismiss) onDismiss();
       return;
     }
