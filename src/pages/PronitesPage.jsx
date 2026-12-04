@@ -1,12 +1,10 @@
-import React, { useState, lazy, Suspense } from 'react';
-import { Music, Mic2, Disc3, Calendar, Crown, ScrollText, ArrowRight, Sparkles, MapPin } from 'lucide-react';
+import React from 'react';
+import { Music, Mic2, Disc3, Calendar } from 'lucide-react';
 import Reveal from '../components/common/Reveal';
 import Sticker from '../components/common/Sticker';
 import { NIGHTS, DAY_LINEUP } from '../constants/pronitesData';
 import { useIsNarrow } from '../hooks/useIsNarrow';
 import { useAdaptiveVideo } from '../hooks/useAdaptiveVideo';
-
-const GuidelinesModal = lazy(() => import('../components/common/GuidelinesModal'));
 
 import bandsImg from '../assets/events/bands.webp';
 import concertImg from '../assets/events/concert.webp';
@@ -308,21 +306,11 @@ function ArtistSpotlight({ a, narrow, canLoadMedia }) {
   );
 }
 
-export default function PronitesPage({ setPage, canLoadMedia = false }) {
+export default function PronitesPage({ canLoadMedia = false }) {
   const narrow = useIsNarrow(760);
-  const [showPromGuidelines, setShowPromGuidelines] = useState(false);
 
   return (
     <section style={{ padding: '150px 24px 100px', position: 'relative' }}>
-      {showPromGuidelines && (
-        <Suspense fallback={null}>
-          <GuidelinesModal
-            eventName="👑 The Desi Soiree!! (Prom Night 26)"
-            eventCat="Cultural · Prom Night '26"
-            onClose={() => setShowPromGuidelines(false)}
-          />
-        </Suspense>
-      )}
       <div style={{ maxWidth: 1200, margin: '0 auto' }}>
         <Reveal>
           <Sticker tone="cyan" rotate={-2} style={{ marginBottom: 16 }}>
@@ -367,106 +355,6 @@ export default function PronitesPage({ setPage, canLoadMedia = false }) {
         {DAY_LINEUP.map((a) => (
           <ArtistSpotlight key={a.no} a={a} narrow={narrow} canLoadMedia={canLoadMedia} />
         ))}
-
-        {/* Special Evening: Prom Night '26 — The Desi Soiree!! */}
-        <Reveal delay={0.08}>
-          <div
-            style={{
-              marginTop: 56,
-              background: 'linear-gradient(155deg, rgba(64, 12, 24, 0.92) 0%, rgba(16, 6, 9, 0.96) 55%, rgba(36, 22, 8, 0.92) 100%)',
-              border: '1px solid rgba(212, 175, 55, 0.4)',
-              borderRadius: 20,
-              padding: narrow ? '26px 20px' : '34px 36px',
-              boxShadow: '0 20px 50px rgba(0,0,0,0.65), 0 0 40px rgba(212, 175, 55, 0.08)',
-              position: 'relative',
-              overflow: 'hidden',
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 20,
-              }}
-            >
-              <div style={{ flex: '1 1 420px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
-                  <Sticker tone="gold" rotate={-1}>
-                    Prom Night &apos;26 &middot; Shaadi Edition
-                  </Sticker>
-                  <span
-                    style={{
-                      fontSize: 10.5,
-                      fontWeight: 700,
-                      letterSpacing: 1,
-                      textTransform: 'uppercase',
-                      color: '#86efac',
-                      background: 'rgba(34, 197, 94, 0.12)',
-                      border: '1px solid rgba(34, 197, 94, 0.35)',
-                      borderRadius: 999,
-                      padding: '4px 10px',
-                    }}
-                  >
-                    Free Entry for All Students
-                  </span>
-                </div>
-
-                <h2 className="crx-display" style={{ fontSize: 'clamp(28px,4.5vw,42px)', color: 'var(--cream)', margin: '0 0 8px' }}>
-                  THE DESI SOIREE!! (PROM NIGHT 26)
-                </h2>
-                <p style={{ fontSize: 13.5, color: 'var(--paper)', lineHeight: 1.7, margin: '0 0 16px', maxWidth: 660 }}>
-                  Shaadi Season Meets Prom Night! Step into the spotlight Dulha-Dulhan style with glamorous ramp walks,
-                  dance-floor madness, Mehndi &amp; Jhumka stalls, Food &amp; Drinks, and Fun Games to win the{' '}
-                  <strong style={{ color: 'var(--gold)' }}>Prom King &amp; Prom Queen</strong> crowns.
-                </p>
-
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 12, color: 'var(--cream)', marginBottom: 18 }}>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'rgba(0,0,0,0.4)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, padding: '6px 11px' }}>
-                    <Calendar size={13} color="var(--gold)" /> 17 December 2026
-                  </span>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'rgba(0,0,0,0.4)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, padding: '6px 11px' }}>
-                    <MapPin size={13} color="#DC2626" /> IGIMS Campus
-                  </span>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'rgba(0,0,0,0.4)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, padding: '6px 11px' }}>
-                    <Crown size={13} color="var(--gold)" /> Fun Games: Singles ₹50 &middot; Couples ₹100
-                  </span>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'rgba(0,0,0,0.4)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, padding: '6px 11px' }}>
-                    <Sparkles size={13} color="#fca5a5" /> Dress Code: Finest Traditional Attire
-                  </span>
-                </div>
-
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
-                  <button
-                    type="button"
-                    onClick={() => setShowPromGuidelines(true)}
-                    className="crx-btn"
-                    style={{
-                      background: 'rgba(255,255,255,0.06)',
-                      border: '1px solid rgba(255,255,255,0.2)',
-                      color: 'var(--cream)',
-                      fontSize: 12,
-                      gap: 7,
-                    }}
-                  >
-                    <ScrollText size={14} /> View Full Guidelines
-                  </button>
-                  {setPage && (
-                    <button
-                      type="button"
-                      onClick={() => setPage('events')}
-                      className="crx-btn gold"
-                      style={{ fontSize: 12, gap: 7 }}
-                    >
-                      Register for Fun Games <ArrowRight size={14} />
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-        </Reveal>
       </div>
     </section>
   );
