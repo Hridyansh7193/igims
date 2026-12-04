@@ -1014,7 +1014,7 @@ export default function DashboardPage({ setPage }) {
                     </div>
                   )}
 
-                  {!isPaid ? (
+                  {!isPaid && (
                     <button
                       className="crx-btn gold"
                       style={{ width: '100%', justifyContent: 'center', display: 'flex', alignItems: 'center', gap: 8, padding: '12px' }}
@@ -1028,15 +1028,7 @@ export default function DashboardPage({ setPage }) {
                         ? 'CLAIM FREE PASS (100% OFF)'
                         : `PAY ₹${finalPayable.toLocaleString('en-IN')} & UNLOCK PASS`}
                     </button>
-                  ) : !basicReg ? (
-                    <button
-                      onClick={() => setShowBRModal(true)}
-                      className="crx-btn gold"
-                      style={{ width: '100%', justifyContent: 'center', fontSize: 12, padding: '10px' }}
-                    >
-                      REGISTER FOR PRONITES
-                    </button>
-                  ) : null}
+                  )}
                 </div>
               </div>
             </div>

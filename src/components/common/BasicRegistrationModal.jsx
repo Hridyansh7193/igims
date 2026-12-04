@@ -857,10 +857,10 @@ export default function BasicRegistrationModal({
               <CheckCircle2 size={24} color="#22c55e" style={{ flexShrink: 0, marginTop: 2 }} />
               <div>
                 <h3 style={{ margin: '0 0 6px', fontSize: 16, fontWeight: 800, color: '#86efac' }}>
-                  Basic Registration Already Active
+                  You Have Already Booked a BR
                 </h3>
                 <p style={{ margin: 0, fontSize: 13, color: 'rgba(255,255,255,0.85)', lineHeight: 1.55 }}>
-                  You already hold a confirmed{' '}
+                  You have already booked a{' '}
                   <strong>
                     {existingBR.registration_type === 'GROUP'
                       ? `Group Basic Registration (${existingBR.group_size || existingTickets.length || 'Group'} Members)`

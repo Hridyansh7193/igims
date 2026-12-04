@@ -6,7 +6,8 @@ import { CATEGORIES, TOTAL_EVENTS } from '../constants/eventsData';
 import { getEventImage } from '../constants/eventImages';
 import { useIsNarrow } from '../hooks/useIsNarrow';
 import { useAuth } from '../context/AuthContext';
-import { fetchParticipantProfile, getRegisteredEvents, addRegisteredEvent } from '../lib/eventsService';
+import { fetchParticipantProfile, fetchBasicRegistration, getRegisteredEvents, addRegisteredEvent } from '../lib/eventsService';
+import { fetchUserTickets } from '../lib/ticketService';
 import { CheckCircle2, Check, ArrowRight, Sparkles, Ticket, ScrollText } from 'lucide-react';
 
 const RegistrationModal = lazy(() => import('../components/common/RegistrationModal'));
@@ -21,6 +22,7 @@ export default function EventsPage({ setPage }) {
   const { user } = useAuth();
 
   const [profile, setProfile] = useState(null);
+  const [hasPaidBR, setHasPaidBR] = useState(false);
   const [registeredEvents, setRegisteredEvents] = useState([]);
   const [loadingInitial, setLoadingInitial] = useState(false);
 
@@ -43,17 +45,30 @@ export default function EventsPage({ setPage }) {
     }, 4500);
   };
 
-  // Sync profile and registered events
+  // Sync profile, BR status, and registered events
   const loadUserData = useCallback(async () => {
     if (!user) {
       setProfile(null);
+      setHasPaidBR(false);
       setRegisteredEvents([]);
       return;
     }
     setLoadingInitial(true);
     try {
-      const p = await fetchParticipantProfile(user.id, user.user_metadata);
+      const [p, br, tkts] = await Promise.all([
+        fetchParticipantProfile(user.id, user.user_metadata),
+        fetchBasicRegistration(user.id),
+        fetchUserTickets(user.id, user.email),
+      ]);
       setProfile(p);
+      const paidBrTickets = Array.isArray(tkts)
+        ? tkts.filter((t) => t?.pass_type !== 'EVENT_PASS' && (!t?.payment_status || t.payment_status === 'PAID'))
+        : [];
+      setHasPaidBR(Boolean(
+        p?.payment_status === 'PAID' ||
+        br?.payment_status === 'PAID' ||
+        paidBrTickets.length > 0
+      ));
       const evs = getRegisteredEvents(user.id, user.user_metadata);
       setRegisteredEvents(evs);
     } catch (err) {
@@ -243,6 +258,7 @@ export default function EventsPage({ setPage }) {
             onClose={() => setShowBRModal(false)}
             onSuccess={(savedProfile) => {
               setProfile(savedProfile);
+              setHasPaidBR(true);
               setShowBRModal(false);
               showToast(
                 'Basic Registration Confirmed!',
@@ -387,6 +403,14 @@ export default function EventsPage({ setPage }) {
               onClick={() => {
                 if (!user) {
                   if (setPage) setPage('dashboard');
+                  return;
+                }
+                if (hasPaidBR) {
+                  showToast(
+                    'Already Booked',
+                    'You have already booked a BR! View your QR pass on Dashboard.',
+                    'info'
+                  );
                   return;
                 }
                 setShowBRModal(true);
