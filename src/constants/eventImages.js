@@ -82,6 +82,7 @@ export const EVENT_IMAGES = {
   'Got Talent': { src: gotTalentImg, pos: '50% 30%' },
   'Abhinay': { src: abhinayImg, pos: '65% 50%' },
   'Venust (Fashion Show)': { src: venustImg, pos: '50% 35%' },
+  'The Desi Soiree!! (Prom Night 26)': { src: venustImg, pos: '50% 35%' },
   'Stardust (Bollywood Recreation)': { src: stardustImg, pos: '50% 20%' },
   'Nazariya (Photography)': { src: nazariyaImg, pos: '50% 40%' },
   'Cinematica (Film Making)': { src: cinematicaImg, pos: '38% 50%' },

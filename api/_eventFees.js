@@ -59,6 +59,7 @@ export const EVENT_FEES = {
   'stardust': perHead(25),
   'dharohar': soloGroup(50, 100),
   'venust-fashion-show': soloGroup(100, 200),
+  'desi-soiree-prom-night': { mode: 'solo_group', solo: 50, group: 100, soloLabel: 'Singles', groupLabel: 'Couples' },
   'histopathology': perHead(25),
 
   // Art
@@ -105,7 +106,8 @@ export function computeFee(slug, selection = {}) {
     case 'solo_group': {
       const type = selection.type;
       if (type !== 'solo' && type !== 'group') return { error: 'Choose solo or group.' };
-      return { amount: cfg[type], label: type === 'solo' ? 'Solo entry' : 'Group entry' };
+      const label = type === 'solo' ? `${cfg.soloLabel || 'Solo'} entry` : `${cfg.groupLabel || 'Group'} entry`;
+      return { amount: cfg[type], label };
     }
 
     case 'per_choice': {

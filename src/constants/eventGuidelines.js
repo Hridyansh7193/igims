@@ -2636,6 +2636,74 @@ export const EVENT_GUIDELINES = {
       }
     ],
   },
+
+  "The Desi Soiree!! (Prom Night 26)": {
+    blocks: [
+      {
+        type: 'p',
+        text: 'Shaadi Season Meets Prom Night! Step into the Spotlight, Dulha-Dulhan Style! Get ready for an evening straight out of a Bollywood wedding! From glamorous ramp walks to dance-floor madness, bring your shaadi vibes, dress to impress and celebrate the night in full wedding style!',
+      },
+      { type: 'h', text: '1. Entry & Registration' },
+      {
+        type: 'ul',
+        items: [
+          'Entry to Prom Night is FREE for all students.',
+          'Registration is mandatory for students participating in the Prom Fun Games.',
+          'Registration fee: Singles — ₹50 | Couples — ₹100.',
+          'Registration is required to compete for the titles of Prom King and Prom Queen and win exciting gift hampers.',
+          'Limited couple registrations are available, so register early!',
+        ],
+      },
+      { type: 'h', text: '2. Event Highlights' },
+      {
+        type: 'ul',
+        items: [
+          'Glamorous Ramp Walk – Bring your wedding guest fashion!',
+          'Fun Games for Singles & Couples',
+          'Dance over the beats – Time to show off your thumkas!',
+          'Food & Drinks Stalls',
+          'Mehndi Stalls – Get your hands wedding-ready!',
+          'Jhumka stall – Get her jhumkas and she is yours forever',
+        ],
+      },
+      { type: 'h', text: '3. Fun Games & Titles' },
+      {
+        type: 'ul',
+        items: [
+          'Both singles and couples can participate in the fun games.',
+          'Participants must complete their registration to be eligible for the competitions.',
+          'Winners will be crowned: PROM KING and PROM QUEEN.',
+          'Exciting gift hampers await the winners!',
+        ],
+      },
+      { type: 'h', text: '4. Event Details & Dress Code' },
+      {
+        type: 'ul',
+        items: [
+          'Date: 17 December 2026',
+          'Venue: IGIMS Campus',
+          'Dress Code: We invite everyone to adorn themselves in their finest traditional attires on the evening of the prom.',
+        ],
+      },
+      { type: 'h', text: '5. A Little Shaadi Invitation & Contact Details' },
+      {
+        type: 'p',
+        text: 'So, get your wedding fits ready, bring your dancing shoes and arrive with your best baraati energy! For registration and further queries, contact the organising team:',
+      },
+      {
+        type: 'ul',
+        items: [
+          'Supriya Raj: +91 87899 58960',
+          'Nishant Kumar: +91 91281 92505',
+          'Shweta Hansika: +91 84096 84445',
+        ],
+      },
+      {
+        type: 'tag',
+        text: "Whether you're a dulha, dulhan, baraati or just here for the band-baaja, there's a place for everyone! Let's make this Prom Night a shaandaar shaadi celebration to remember!",
+      },
+    ],
+  },
 };
 
 // Strip the leading emoji / symbols and normalise, so '📝 Preclinical Quiz'

@@ -69,6 +69,7 @@ const MAP = {
   'stardust (bollywood recreation)': 'stardust',
   'dharohar (folklore)': 'dharohar',
   'venust (fashion show)': 'venust-fashion-show',
+  'the desi soiree!! (prom night 26)': 'desi-soiree-prom-night',
 
   // Art
   'chitraganga (painting)': 'chitranganga-painting',

@@ -58,6 +58,7 @@ export const CATEGORIES = [
       '🎬 Stardust (Bollywood Recreation)',
       '🎭 Dharohar (Folklore)',
       '👗 Venust (Fashion Show)',
+      '👑 The Desi Soiree!! (Prom Night 26)',
     ],
   },
   {

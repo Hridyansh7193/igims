@@ -41,8 +41,8 @@ function FeeBlock({ cfg, fee, selection, setSelection }) {
         <div style={{ marginBottom: 12 }}>
           <label style={lbl}>Entry type</label>
           <select style={selStyle} value={selection.type} onChange={(e) => set('type', e.target.value)}>
-            <option value="solo">Solo - {'\u20B9'}{cfg.solo}</option>
-            <option value="group">Group - {'\u20B9'}{cfg.group}</option>
+            <option value="solo">{cfg.soloLabel || 'Solo'} - {'\u20B9'}{cfg.solo}</option>
+            <option value="group">{cfg.groupLabel || 'Group'} - {'\u20B9'}{cfg.group}</option>
           </select>
         </div>
       )}

@@ -3616,5 +3616,62 @@
         "required": true
       }
     ]
+  },
+  "desi-soiree-prom-night": {
+    "category": "cultural",
+    "name": "The Desi Soiree!! (Prom Night 26)",
+    "form_title": "The Desi Soiree!! (Prom Night '26)",
+    "description": "Shaadi Season Meets Prom Night! (17 Dec · IGIMS Campus)\nEntry is FREE for all students. Registration is mandatory for Prom Fun Games & competing for Prom King / Prom Queen (Singles: ₹50, Couples: ₹100).\nContacts: Supriya Raj (8789958960), Nishant Kumar (9128192505), Shweta Hansika (8409684445)",
+    "fields": [
+      {
+        "entry_id": "prom_name",
+        "label": "Your Name",
+        "help": "",
+        "type": "short_text",
+        "required": true
+      },
+      {
+        "entry_id": "prom_partner_name",
+        "label": "Partner's Name (Required if choosing Couples entry below)",
+        "help": "Leave blank if registering as Single (₹50).",
+        "type": "short_text",
+        "required": false
+      },
+      {
+        "entry_id": "prom_partner_phone",
+        "label": "Partner's Contact No. (If choosing Couples entry below)",
+        "help": "",
+        "type": "short_text",
+        "required": false
+      },
+      {
+        "entry_id": "prom_contact",
+        "label": "Contact / WhatsApp No.",
+        "help": "",
+        "type": "short_text",
+        "required": true
+      },
+      {
+        "entry_id": "prom_college",
+        "label": "College / Institution",
+        "help": "",
+        "type": "short_text",
+        "required": true
+      },
+      {
+        "entry_id": "prom_course_batch",
+        "label": "Course and Batch",
+        "help": "",
+        "type": "short_text",
+        "required": true
+      },
+      {
+        "entry_id": "prom_id_proof",
+        "label": "College ID Proof",
+        "help": "",
+        "type": "file_upload",
+        "required": true
+      }
+    ]
   }
 }
