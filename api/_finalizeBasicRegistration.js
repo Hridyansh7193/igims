@@ -445,7 +445,29 @@ export async function finalizeBasicRegistration(
     newlyCreated = true;
   }
 
-  // 6. Sync payment_reconciliations
+  // 6. Sync payment_reconciliations & increment promo usage (only for newly issued tickets)
+  if (newlyCreated && promoCode) {
+    try {
+      const cleanPromo = String(promoCode).trim().toUpperCase();
+      if (cleanPromo) {
+        const { data: promoRow } = await db
+          .from('promo_codes')
+          .select('id, times_used')
+          .eq('code', cleanPromo)
+          .maybeSingle();
+        if (promoRow?.id) {
+          await db
+            .from('promo_codes')
+            .update({
+              times_used: Number(promoRow.times_used || 0) + 1,
+              updated_at: nowIso,
+            })
+            .eq('id', promoRow.id);
+        }
+      }
+    } catch (_) {}
+  }
+
   try {
     await db.from('payment_reconciliations').upsert(
       {

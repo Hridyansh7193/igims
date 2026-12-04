@@ -2,26 +2,44 @@ import { supabase } from './supabaseClient';
 
 const API_BASE_URL = typeof window !== 'undefined' ? window.location.origin : '';
 const ADMIN_STORAGE_KEY = 'crx_admin_session';
-const LOCAL_PROMO_KEY = 'crx_custom_promo_codes';
+const LEGACY_LOCAL_PROMO_KEY = 'crx_custom_promo_codes';
 
-// In-memory cache of active promo codes for instantaneous client-side calculations
-let activePromoCodesCache = [];
-
-export function getLocalPromoCodes() {
-  if (typeof window === 'undefined') return [];
+function clearLegacyLocalPromoCodes() {
+  if (typeof window === 'undefined') return;
   try {
-    const raw = localStorage.getItem(LOCAL_PROMO_KEY);
-    return raw ? JSON.parse(raw) : [];
+    localStorage.removeItem(LEGACY_LOCAL_PROMO_KEY);
+  } catch (_) {}
+}
+
+async function parseApiJson(res) {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const text = await res.text();
+  if (!text) return {};
+  if (!contentType.includes('application/json') && text.trim().startsWith('<')) {
+    return { __nonJson: true };
+  }
+  try {
+    return JSON.parse(text);
   } catch (_) {
-    return [];
+    return { __nonJson: true };
   }
 }
 
-export function saveLocalPromoCodes(list) {
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(LOCAL_PROMO_KEY, JSON.stringify(list));
-  } catch (_) {}
+function createAuthError(message) {
+  const err = new Error(message || 'Admin session expired. Please sign in again.');
+  err.isUnauthorized = true;
+  return err;
+}
+
+/**
+ * Legacy helper kept for compatibility; custom promo codes are stored in Supabase only.
+ */
+export function getLocalPromoCodes() {
+  return [];
+}
+
+export function saveLocalPromoCodes() {
+  clearLegacyLocalPromoCodes();
 }
 
 /**
@@ -35,8 +53,16 @@ export async function adminLogin(username, password) {
       body: JSON.stringify({ action: 'login', username, password }),
     });
 
-    const data = await res.json().catch(() => ({}));
+    const data = await parseApiJson(res);
+    if (data.__nonJson) {
+      return {
+        success: false,
+        message: 'Admin API (/api/admin-promo-codes) is unavailable here. Use Vercel or `vercel dev` to run API routes.',
+      };
+    }
+
     if (res.ok && data.success && data.token) {
+      clearLegacyLocalPromoCodes();
       const session = {
         token: data.token,
         username: data.username || username,
@@ -71,7 +97,7 @@ export function getAdminSession() {
     if (!raw) return null;
     const session = JSON.parse(raw);
     // Check 24 hour expiry
-    if (Date.now() - (session.timestamp || 0) > 24 * 60 * 60 * 1000) {
+    if (!session?.token || Date.now() - (session.timestamp || 0) > 24 * 60 * 60 * 1000) {
       sessionStorage.removeItem(ADMIN_STORAGE_KEY);
       return null;
     }
@@ -82,210 +108,178 @@ export function getAdminSession() {
 }
 
 /**
- * Fetch all promo codes (for Admin Portal view)
+ * Fetch all promo codes and server write-readiness metadata for the Admin Portal
  */
-export async function fetchAllPromoCodes() {
+export async function fetchAdminPromoCodes() {
+  clearLegacyLocalPromoCodes();
   const session = getAdminSession();
   const token = session?.token || '';
-  let fetchedList = [];
-
-  // 1. Try API endpoint
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/admin-promo-codes`, {
-      headers: {
-        'x-admin-token': token,
-      },
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data.promoCodes)) {
-        fetchedList = data.promoCodes;
-      }
-    }
-  } catch (err) {
-    console.warn('[promoService] API fetch error, trying Supabase fallback:', err);
+  if (!token) {
+    adminLogout();
+    throw createAuthError('Admin session expired. Please sign in again.');
   }
 
-  // 2. Direct Supabase fallback
-  if (fetchedList.length === 0) {
-    try {
-      const { data, error } = await supabase
-        .from('promo_codes')
-        .select('*')
-        .order('created_at', { ascending: false });
+  const res = await fetch(`${API_BASE_URL}/api/admin-promo-codes`, {
+    headers: {
+      'x-admin-token': token,
+    },
+  });
 
-      if (!error && Array.isArray(data)) {
-        fetchedList = data;
-      }
-    } catch (err) {
-      console.warn('[promoService] Supabase fetch error:', err);
-    }
+  const data = await parseApiJson(res);
+  if (data.__nonJson) {
+    throw new Error('Admin API (/api/admin-promo-codes) is unavailable in this environment.');
   }
 
-  const localList = getLocalPromoCodes();
+  if (res.status === 401) {
+    adminLogout();
+    throw createAuthError(data.error || data.message || 'Admin session expired. Please sign in again.');
+  }
 
-  // Deduplicate by code: DB > Local (only promo codes managed by admin)
-  const codeMap = new Map();
-  for (const item of localList) codeMap.set(item.code, item);
-  for (const item of fetchedList) codeMap.set(item.code, item);
+  if (!res.ok || !Array.isArray(data.promoCodes)) {
+    throw new Error(data.error || data.message || 'Could not load promo codes from server.');
+  }
 
-  const combined = Array.from(codeMap.values());
-  activePromoCodesCache = combined.filter((p) => p.is_active);
-  return combined;
+  return {
+    promoCodes: data.promoCodes,
+    writeConfigured: data.writeConfigured !== false,
+  };
 }
 
 /**
- * Add a new promo code
+ * Fetch all promo codes (for Admin Portal view)
+ */
+export async function fetchAllPromoCodes() {
+  const { promoCodes } = await fetchAdminPromoCodes();
+  return promoCodes;
+}
+
+/**
+ * Add a new promo code (persisted in Supabase via authenticated API)
  */
 export async function createPromoCode({ code, discountPercent, description = '', maxUses = null }) {
   const session = getAdminSession();
   const token = session?.token || '';
-  const cleanCode = String(code || '').trim().toUpperCase();
-  const percent = parseFloat(discountPercent);
+  if (!token) {
+    adminLogout();
+    throw createAuthError('Admin session expired. Please sign in again.');
+  }
 
-  if (!cleanCode) throw new Error('Promo code is required.');
+  const cleanCode = String(code || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').toUpperCase();
+  const percent = parseFloat(discountPercent);
+  const parsedMaxUses =
+    maxUses !== null && maxUses !== undefined && String(maxUses).trim() !== ''
+      ? parseInt(maxUses, 10)
+      : null;
+
+  if (!cleanCode || cleanCode.length < 2 || cleanCode.length > 30) {
+    throw new Error('Promo code must be 2–30 alphanumeric characters (letters, numbers, _ or -).');
+  }
   if (isNaN(percent) || percent <= 0 || percent > 100) {
     throw new Error('Discount percentage must be between 0.01% and 100%.');
   }
-
-  const newCodeObj = {
-    id: `promo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    code: cleanCode,
-    discount_percent: percent,
-    description,
-    is_active: true,
-    max_uses: maxUses ? parseInt(maxUses, 10) : null,
-    times_used: 0,
-    created_at: new Date().toISOString(),
-  };
-
-  // Always save locally so code works immediately regardless of DB state
-  const locals = getLocalPromoCodes().filter((c) => c.code !== cleanCode);
-  locals.unshift(newCodeObj);
-  saveLocalPromoCodes(locals);
-
-  // 1. Try API endpoint
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/admin-promo-codes`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-admin-token': token,
-      },
-      body: JSON.stringify({
-        action: 'create',
-        code: cleanCode,
-        discount_percent: percent,
-        description,
-        max_uses: maxUses ? parseInt(maxUses, 10) : null,
-      }),
-    });
-
-    const data = await res.json();
-    if (res.ok && data.success) {
-      return data.promoCode;
-    }
-  } catch (err) {
-    console.warn('[promoService] API create failed, trying direct Supabase insert:', err.message);
+  if (parsedMaxUses !== null && (isNaN(parsedMaxUses) || parsedMaxUses <= 0)) {
+    throw new Error('Max uses must be a positive whole number if specified.');
   }
 
-  // 2. Direct Supabase fallback
-  try {
-    const { data, error } = await supabase
-      .from('promo_codes')
-      .insert([
-        {
-          code: cleanCode,
-          discount_percent: percent,
-          description,
-          is_active: true,
-          max_uses: maxUses ? parseInt(maxUses, 10) : null,
-          times_used: 0,
-        },
-      ])
-      .select()
-      .single();
+  const res = await fetch(`${API_BASE_URL}/api/admin-promo-codes`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-admin-token': token,
+    },
+    body: JSON.stringify({
+      action: 'create',
+      code: cleanCode,
+      discount_percent: percent,
+      description: String(description || '').trim(),
+      max_uses: parsedMaxUses,
+    }),
+  });
 
-    if (!error && data) {
-      return data;
-    }
-  } catch (_) {}
+  const data = await parseApiJson(res);
+  if (data.__nonJson) {
+    throw new Error('Admin API (/api/admin-promo-codes) is unavailable in this environment.');
+  }
+  if (res.status === 401) {
+    adminLogout();
+    throw createAuthError(data.error || data.message);
+  }
+  if (!res.ok || !data.success || !data.promoCode) {
+    throw new Error(data.error || data.message || 'Failed to create promo code.');
+  }
 
-  return newCodeObj;
+  clearLegacyLocalPromoCodes();
+  return data.promoCode;
 }
 
 /**
- * Delete a promo code permanently
+ * Delete a promo code permanently from Supabase
  */
-export async function deletePromoCode(id, code) {
+export async function deletePromoCode(id) {
   const session = getAdminSession();
   const token = session?.token || '';
+  if (!token) {
+    adminLogout();
+    throw createAuthError('Admin session expired. Please sign in again.');
+  }
 
-  // Delete from local storage
-  const locals = getLocalPromoCodes().filter((c) => c.id !== id && c.code !== code);
-  saveLocalPromoCodes(locals);
+  const res = await fetch(`${API_BASE_URL}/api/admin-promo-codes`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-admin-token': token,
+    },
+    body: JSON.stringify({ action: 'delete', id }),
+  });
 
-  // 1. Try API endpoint
-  try {
-    await fetch(`${API_BASE_URL}/api/admin-promo-codes`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-admin-token': token,
-      },
-      body: JSON.stringify({ action: 'delete', id }),
-    });
-  } catch (_) {}
-
-  // 2. Direct Supabase fallback
-  try {
-    await supabase.from('promo_codes').delete().eq('id', id);
-  } catch (_) {}
+  const data = await parseApiJson(res);
+  if (data.__nonJson) {
+    throw new Error('Admin API (/api/admin-promo-codes) is unavailable in this environment.');
+  }
+  if (res.status === 401) {
+    adminLogout();
+    throw createAuthError(data.error || data.message);
+  }
+  if (!res.ok || !data.success) {
+    throw new Error(data.error || data.message || 'Failed to delete promo code.');
+  }
 
   return true;
 }
 
 /**
- * Toggle active / inactive state of a promo code
+ * Toggle active / inactive state of a promo code in Supabase
  */
-export async function togglePromoCodeActive(id, isActive, code) {
+export async function togglePromoCodeActive(id, isActive) {
   const session = getAdminSession();
   const token = session?.token || '';
+  if (!token) {
+    adminLogout();
+    throw createAuthError('Admin session expired. Please sign in again.');
+  }
 
-  // Update local storage
-  const locals = getLocalPromoCodes().map((c) => (c.id === id || c.code === code ? { ...c, is_active: isActive } : c));
-  saveLocalPromoCodes(locals);
+  const res = await fetch(`${API_BASE_URL}/api/admin-promo-codes`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-admin-token': token,
+    },
+    body: JSON.stringify({ action: 'toggle', id, is_active: Boolean(isActive) }),
+  });
 
-  // 1. Try API endpoint
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/admin-promo-codes`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-admin-token': token,
-      },
-      body: JSON.stringify({ action: 'toggle', id, is_active: isActive }),
-    });
+  const data = await parseApiJson(res);
+  if (data.__nonJson) {
+    throw new Error('Admin API (/api/admin-promo-codes) is unavailable in this environment.');
+  }
+  if (res.status === 401) {
+    adminLogout();
+    throw createAuthError(data.error || data.message);
+  }
+  if (!res.ok || !data.success || !data.promoCode) {
+    throw new Error(data.error || data.message || 'Failed to update promo code status.');
+  }
 
-    const data = await res.json();
-    if (res.ok && data.success) {
-      return data.promoCode;
-    }
-  } catch (_) {}
-
-  // 2. Direct Supabase fallback
-  try {
-    const { data } = await supabase
-      .from('promo_codes')
-      .update({ is_active: isActive, updated_at: new Date().toISOString() })
-      .eq('id', id)
-      .select()
-      .single();
-
-    if (data) return data;
-  } catch (_) {}
-
-  return { id, is_active: isActive };
+  return data.promoCode;
 }
 
 /**
@@ -293,7 +287,7 @@ export async function togglePromoCodeActive(id, isActive, code) {
  */
 export async function validatePromoCodeOnline(inputCode, { payableMembers = 1, payableSubtotal = 2000 } = {}) {
   const safeSubtotal = Number(payableSubtotal) > 0 ? Number(payableSubtotal) : 2000;
-  const cleanCode = String(inputCode || '').trim().toUpperCase();
+  const cleanCode = String(inputCode || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').toUpperCase();
   if (!cleanCode) {
     return {
       valid: false,
@@ -305,31 +299,7 @@ export async function validatePromoCodeOnline(inputCode, { payableMembers = 1, p
     };
   }
 
-  // 1. Check local admin codes created in Admin Portal
-  const localMatched = getLocalPromoCodes().find((c) => c.code === cleanCode && c.is_active);
-  if (localMatched) {
-    const discountPercent = Number(localMatched.discount_percent || localMatched.value) || 0;
-    const discountPerBR = Math.round((2000 * discountPercent) / 100);
-    const couponDiscount = Math.round((safeSubtotal * discountPercent) / 100);
-    const finalTotal = Math.max(0, safeSubtotal - couponDiscount);
-
-    return {
-      valid: true,
-      couponDiscount,
-      discountPerBR,
-      finalTotal,
-      message: `${discountPercent}% discount applied! Saved ₹${couponDiscount.toLocaleString('en-IN')}`,
-      promo: {
-        code: cleanCode,
-        type: 'percent',
-        value: discountPercent,
-        label: `${discountPercent}% Off`,
-        description: localMatched.description || `${discountPercent}% off on registration`,
-      },
-    };
-  }
-
-  // 2. Try API validation (checks Supabase promo_codes table via serverless backend)
+  // 1. Authoritative API validation (checks Supabase promo_codes table via serverless backend)
   try {
     const res = await fetch(`${API_BASE_URL}/api/admin-promo-codes`, {
       method: 'POST',
@@ -337,9 +307,9 @@ export async function validatePromoCodeOnline(inputCode, { payableMembers = 1, p
       body: JSON.stringify({ action: 'validate', code: cleanCode }),
     });
 
-    if (res.ok) {
-      const data = await res.json();
-      if (data.valid && data.promo) {
+    const data = await parseApiJson(res);
+    if (!data.__nonJson && res.status < 500) {
+      if (res.ok && data.valid && data.promo) {
         const discountPercent = Number(data.promo.value) || 0;
         const discountPerBR = Math.round((2000 * discountPercent) / 100);
         const couponDiscount = Math.round((safeSubtotal * discountPercent) / 100);
@@ -352,7 +322,7 @@ export async function validatePromoCodeOnline(inputCode, { payableMembers = 1, p
           finalTotal,
           message: `${discountPercent}% discount applied! Saved ₹${couponDiscount.toLocaleString('en-IN')}`,
           promo: {
-            code: cleanCode,
+            code: data.promo.code || cleanCode,
             type: 'percent',
             value: discountPercent,
             label: `${discountPercent}% Off`,
@@ -360,25 +330,45 @@ export async function validatePromoCodeOnline(inputCode, { payableMembers = 1, p
           },
         };
       }
+
+      return {
+        valid: false,
+        couponDiscount: 0,
+        discountPerBR: 0,
+        finalTotal: safeSubtotal,
+        message: data.message || 'Invalid or inactive promo code.',
+        promo: null,
+      };
     }
   } catch (err) {
-    console.warn('[promoService] API validate failed, trying Supabase direct check:', err);
+    console.warn('[promoService] API validate failed, trying Supabase read-only check:', err);
   }
 
-  // 4. Direct Supabase check
+  // 2. Read-only Supabase fallback (only when serverless API is unreachable)
   try {
     const { data, error } = await supabase
       .from('promo_codes')
-      .select('*')
+      .select('code, discount_percent, description, is_active, max_uses, times_used')
       .ilike('code', cleanCode)
       .eq('is_active', true)
       .maybeSingle();
 
     if (!error && data) {
+      if (data.max_uses != null && Number(data.times_used || 0) >= Number(data.max_uses)) {
+        return {
+          valid: false,
+          couponDiscount: 0,
+          discountPerBR: 0,
+          finalTotal: safeSubtotal,
+          message: 'This coupon code has reached its maximum usage limit.',
+          promo: null,
+        };
+      }
+
       const discountPercent = Number(data.discount_percent) || 0;
       const discountPerBR = Math.round((2000 * discountPercent) / 100);
-      const couponDiscount = Math.round((payableSubtotal * discountPercent) / 100);
-      const finalTotal = Math.max(0, payableSubtotal - couponDiscount);
+      const couponDiscount = Math.round((safeSubtotal * discountPercent) / 100);
+      const finalTotal = Math.max(0, safeSubtotal - couponDiscount);
 
       return {
         valid: true,
@@ -403,7 +393,7 @@ export async function validatePromoCodeOnline(inputCode, { payableMembers = 1, p
     valid: false,
     couponDiscount: 0,
     discountPerBR: 0,
-    finalTotal: payableSubtotal,
+    finalTotal: safeSubtotal,
     message: 'Invalid or inactive promo code.',
     promo: null,
   };

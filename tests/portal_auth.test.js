@@ -147,5 +147,53 @@ await runAsyncTest('resolveSupabaseServerKey skips malformed service key and fal
   assert.equal(resolveSupabaseServerKey(), 'sb_publishable_valid_anon_key_123');
 });
 
+await runAsyncTest('admin-promo-codes.js returns 500 with config error when ADMIN_PASSWORD is unset', async (i) => {
+  resetEnv({
+    SUPABASE_URL: 'https://example.supabase.co',
+    SUPABASE_ANON_KEY: 'sb_publishable_mock_key',
+  });
+  const { default: handler } = await loadFresh('../api/admin-promo-codes.js', i);
+
+  const missingCfg = createMockReqRes({
+    body: { action: 'login', username: 'CerebrexiaAdmin', password: 'AnyPassword' },
+  });
+  await handler(missingCfg.req, missingCfg.res);
+  assert.equal(missingCfg.res.statusCode, 500);
+  assert.equal(missingCfg.res.payload?.success, false);
+  assert.match(missingCfg.res.payload?.message || '', /ADMIN_PASSWORD/i);
+});
+
+await runAsyncTest('admin-promo-codes.js blocks promo write mutations when SUPABASE_SERVICE_ROLE_KEY is missing', async (i) => {
+  resetEnv({
+    VERCEL_ENV: 'production',
+    SUPABASE_URL: 'https://example.supabase.co',
+    SUPABASE_ANON_KEY: 'sb_publishable_mock_key',
+    ADMIN_PASSWORD: 'TestSharedPassword@123',
+  });
+  const { default: handler } = await loadFresh('../api/admin-promo-codes.js', i);
+
+  const loginRes = createMockReqRes({
+    body: { action: 'login', username: 'CerebrexiaAdmin', password: 'TestSharedPassword@123' },
+  });
+  await handler(loginRes.req, loginRes.res);
+  assert.equal(loginRes.res.statusCode, 200);
+  const token = loginRes.res.payload?.token;
+  assert.ok(token);
+
+  for (const body of [
+    { action: 'create', code: 'FEST20', discount_percent: 20 },
+    { action: 'toggle', id: '00000000-0000-0000-0000-000000000001', is_active: false },
+    { action: 'delete', id: '00000000-0000-0000-0000-000000000001' },
+  ]) {
+    const mut = createMockReqRes({
+      headers: { 'x-admin-token': token },
+      body,
+    });
+    await handler(mut.req, mut.res);
+    assert.equal(mut.res.statusCode, 500);
+    assert.match(mut.res.payload?.error || '', /SUPABASE_SERVICE_ROLE_KEY/i);
+  }
+});
+
 Object.assign(process.env, origEnv);
 console.log('\n=== ALL PORTAL AUTH TESTS COMPLETED ===');

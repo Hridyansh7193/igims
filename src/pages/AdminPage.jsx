@@ -25,7 +25,7 @@ import {
   adminLogin,
   adminLogout,
   getAdminSession,
-  fetchAllPromoCodes,
+  fetchAdminPromoCodes,
   createPromoCode,
   deletePromoCode,
   togglePromoCodeActive,
@@ -42,6 +42,7 @@ export default function AdminPage({ setPage }) {
 
   // Promo Codes State
   const [promoCodes, setPromoCodes] = useState([]);
+  const [writeConfigured, setWriteConfigured] = useState(true);
   const [loadingCodes, setLoadingCodes] = useState(false);
   const [fetchError, setFetchError] = useState(null);
 
@@ -49,6 +50,7 @@ export default function AdminPage({ setPage }) {
   const [newCode, setNewCode] = useState('');
   const [newPercent, setNewPercent] = useState(15);
   const [newDesc, setNewDesc] = useState('');
+  const [newMaxUses, setNewMaxUses] = useState('');
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState(null);
   const [formSuccess, setFormSuccess] = useState(null);
@@ -58,21 +60,32 @@ export default function AdminPage({ setPage }) {
   const [copiedCode, setCopiedCode] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
 
+  const handleAuthExpired = useCallback((err) => {
+    adminLogout();
+    setSession(null);
+    setLoginError(err?.message || 'Admin session expired. Please sign in again.');
+  }, []);
+
   // Load promo codes if logged in
   const loadCodes = useCallback(async () => {
     if (!session) return;
     setLoadingCodes(true);
     setFetchError(null);
     try {
-      const list = await fetchAllPromoCodes();
+      const { promoCodes: list, writeConfigured: canWrite } = await fetchAdminPromoCodes();
       setPromoCodes(list);
+      setWriteConfigured(canWrite);
     } catch (err) {
       console.error('[AdminPage] loadCodes error:', err);
+      if (err?.isUnauthorized) {
+        handleAuthExpired(err);
+        return;
+      }
       setFetchError(err.message || 'Could not load promo codes.');
     } finally {
       setLoadingCodes(false);
     }
-  }, [session]);
+  }, [session, handleAuthExpired]);
 
   useEffect(() => {
     if (session) {
@@ -114,15 +127,21 @@ export default function AdminPage({ setPage }) {
     setFormError(null);
     setFormSuccess(null);
 
-    const cleanCode = newCode.trim().toUpperCase();
+    const cleanCode = newCode.trim().replace(/[^a-zA-Z0-9_-]/g, '').toUpperCase();
     const percent = parseFloat(newPercent);
+    const trimmedMax = newMaxUses.trim();
+    const parsedMax = trimmedMax ? parseInt(trimmedMax, 10) : null;
 
-    if (!cleanCode) {
-      setFormError('Please enter a promo code name.');
+    if (!cleanCode || cleanCode.length < 2) {
+      setFormError('Promo code must be at least 2 alphanumeric characters.');
       return;
     }
     if (isNaN(percent) || percent <= 0 || percent > 100) {
       setFormError('Discount percentage must be between 0.01% and 100%.');
+      return;
+    }
+    if (parsedMax !== null && (isNaN(parsedMax) || parsedMax <= 0)) {
+      setFormError('Max uses must be a positive whole number if provided.');
       return;
     }
 
@@ -132,14 +151,20 @@ export default function AdminPage({ setPage }) {
         code: cleanCode,
         discountPercent: percent,
         description: newDesc.trim(),
+        maxUses: parsedMax,
       });
 
       setFormSuccess(`Promo code "${created.code}" with ${created.discount_percent}% discount created successfully!`);
       setNewCode('');
       setNewPercent(15);
       setNewDesc('');
+      setNewMaxUses('');
       await loadCodes();
     } catch (err) {
+      if (err?.isUnauthorized) {
+        handleAuthExpired(err);
+        return;
+      }
       setFormError(err.message || 'Failed to create promo code.');
     } finally {
       setCreating(false);
@@ -149,11 +174,16 @@ export default function AdminPage({ setPage }) {
   // Handle Toggle Active/Inactive
   const handleToggle = async (promo) => {
     setActionId(promo.id);
+    setFetchError(null);
     try {
       await togglePromoCodeActive(promo.id, !promo.is_active);
       await loadCodes();
     } catch (err) {
-      alert('Could not update status: ' + err.message);
+      if (err?.isUnauthorized) {
+        handleAuthExpired(err);
+        return;
+      }
+      setFetchError('Could not update status: ' + (err.message || 'Unknown error'));
     } finally {
       setActionId(null);
     }
@@ -165,11 +195,16 @@ export default function AdminPage({ setPage }) {
       return;
     }
     setActionId(promo.id);
+    setFetchError(null);
     try {
       await deletePromoCode(promo.id);
       await loadCodes();
     } catch (err) {
-      alert('Could not delete promo code: ' + err.message);
+      if (err?.isUnauthorized) {
+        handleAuthExpired(err);
+        return;
+      }
+      setFetchError('Could not delete promo code: ' + (err.message || 'Unknown error'));
     } finally {
       setActionId(null);
     }
@@ -320,7 +355,7 @@ export default function AdminPage({ setPage }) {
                   required
                   value={usernameInput}
                   onChange={(e) => setUsernameInput(e.target.value)}
-                  placeholder="e.g. admin"
+                  placeholder="e.g. CerebrexiaAdmin"
                   style={{
                     width: '100%',
                     padding: '12px 14px 12px 40px',
@@ -524,6 +559,29 @@ export default function AdminPage({ setPage }) {
           </button>
         </div>
       </div>
+
+      {/* Server Configuration Warning (if SUPABASE_SERVICE_ROLE_KEY is missing/invalid) */}
+      {!writeConfigured && (
+        <div
+          style={{
+            background: 'rgba(245, 158, 11, 0.12)',
+            border: '1px solid rgba(245, 158, 11, 0.4)',
+            borderRadius: 12,
+            padding: '12px 16px',
+            marginBottom: 22,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            color: '#fde68a',
+            fontSize: 12.5,
+          }}
+        >
+          <AlertTriangle size={16} color="#f59e0b" style={{ flexShrink: 0 }} />
+          <span>
+            Server write access is unavailable: <code>SUPABASE_SERVICE_ROLE_KEY</code> is missing or invalid in server environment variables. Creating, toggling, or deleting promo codes will fail until it is configured.
+          </span>
+        </div>
+      )}
 
       {/* Metrics Row */}
       <div
@@ -828,6 +886,42 @@ export default function AdminPage({ setPage }) {
               </div>
             </div>
 
+            {/* Max Uses (Optional) */}
+            <div>
+              <label
+                style={{
+                  display: 'block',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  textTransform: 'uppercase',
+                  letterSpacing: 0.8,
+                  color: 'var(--muted, #a1a1aa)',
+                  marginBottom: 6,
+                }}
+              >
+                Max Uses (Optional, leave blank for unlimited)
+              </label>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                value={newMaxUses}
+                onChange={(e) => setNewMaxUses(e.target.value)}
+                placeholder="Unlimited"
+                style={{
+                  width: '100%',
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  background: 'rgba(0,0,0,0.5)',
+                  border: '1px solid rgba(255,255,255,0.15)',
+                  color: '#fff',
+                  fontSize: 12.5,
+                  outline: 'none',
+                  boxSizing: 'border-box',
+                }}
+              />
+            </div>
+
             {/* Description (Optional) */}
             <div>
               <label
@@ -1082,7 +1176,7 @@ export default function AdminPage({ setPage }) {
 
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: 10, flexWrap: 'wrap', gap: 8 }}>
                       <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.4)' }}>
-                        Saved: ₹{Math.round((2000 * p.discount_percent) / 100)}/person &bull; Used: {p.times_used || 0} times
+                        Saved: ₹{Math.round((2000 * p.discount_percent) / 100)}/person &bull; Used: {p.times_used || 0}{p.max_uses != null ? ` / ${p.max_uses}` : ''} times
                       </div>
 
                       {/* Action Buttons: Toggle and Delete */}
