@@ -136,7 +136,7 @@ export default async function handler(req, res) {
 
     const totalCount = candidates.length;
     const bookingId = `CRX26-PB-${Date.now().toString(36).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
-    const baseTicketNum = `CRX26-BR-${Math.floor(1000 + Math.random() * 9000)}`;
+    const baseTicketNum = createTicketNumber('BR');
 
     const ticketsToInsert = [];
     const participantsToInsert = [];
@@ -472,7 +472,81 @@ export default async function handler(req, res) {
     }
   }
 
-  // 7. ACTION: ISSUE MISSING PASS FOR VERIFIED PAYMENT
+  // 6B. ACTION: RESEND ALL TICKET EMAILS FOR A PAYMENT ID OR TICKET LIST
+  if (req.method === 'POST' && req.body?.action === 'resend-all-passes') {
+    const { razorpay_payment_id, ticket_numbers } = req.body || {};
+    const cleanPayId = String(razorpay_payment_id || '').trim();
+    const list = Array.isArray(ticket_numbers)
+      ? ticket_numbers.map((t) => String(t || '').trim()).filter(Boolean)
+      : [];
+
+    if (!cleanPayId && list.length === 0) {
+      return res.status(400).json({ error: 'Provide either razorpay_payment_id or ticket_numbers.' });
+    }
+
+    let ticketsToSend = [];
+    if (list.length > 0) {
+      const { data, error } = await supabase.from('tickets').select('*').in('ticket_number', list);
+      if (error) return res.status(500).json({ error: error.message });
+      ticketsToSend = data || [];
+    } else {
+      const { data, error } = await supabase
+        .from('tickets')
+        .select('*')
+        .filter('metadata->>razorpay_payment_id', 'eq', cleanPayId);
+      if (error) return res.status(500).json({ error: error.message });
+      ticketsToSend = data || [];
+    }
+
+    if (ticketsToSend.length === 0) {
+      return res.status(404).json({ error: 'No tickets found to resend.' });
+    }
+
+    let pooledTransporter = null;
+    try {
+      if (getGmailConfig().configured) {
+        try {
+          pooledTransporter = createGmailTransporter({ pool: true });
+        } catch (_) {}
+      }
+
+      const validTickets = ticketsToSend.filter((t) => t.attendee_email && t.attendee_email.includes('@'));
+      const sendResults = await Promise.allSettled(
+        validTickets.map((t) => sendTicketEmailDirect(t, ticketsToSend.length, { transporter: pooledTransporter }))
+      );
+
+      let sentCount = 0;
+      let suppressedCount = 0;
+      const perTicket = {};
+      sendResults.forEach((resItem, idx) => {
+        const tn = validTickets[idx].ticket_number;
+        if (resItem.status === 'fulfilled' && resItem.value?.success) {
+          if (resItem.value.suppressed) suppressedCount += 1;
+          else sentCount += 1;
+          perTicket[tn] = { success: true, message: resItem.value.suppressed ? 'Suppressed on Preview' : `Sent to ${validTickets[idx].attendee_email}` };
+        } else {
+          perTicket[tn] = { success: false, message: resItem.reason?.message || resItem.value?.error || 'Failed to send' };
+        }
+      });
+
+      return res.status(200).json({
+        success: true,
+        sent_count: sentCount,
+        suppressed_count: suppressedCount,
+        total_count: ticketsToSend.length,
+        per_ticket: perTicket,
+        message: suppressedCount > 0
+          ? `Prepared ${suppressedCount} pass(es) (email suppressed on Preview).`
+          : `Successfully emailed ${sentCount} of ${ticketsToSend.length} pass(es)!`,
+      });
+    } catch (err) {
+      return res.status(500).json({ error: 'Bulk resend failed: ' + err.message });
+    } finally {
+      try { pooledTransporter?.close?.(); } catch (_) {}
+    }
+  }
+
+  // 7. ACTION: ISSUE MISSING PASS(ES) FOR VERIFIED PAYMENT (SUPPORTS 1 TO 50 PASSES & ADDING ONTO EXISTING PAYMENT)
   if (req.method === 'POST' && req.body?.action === 'issue-missing-pass') {
     const {
       razorpay_payment_id,
@@ -482,48 +556,184 @@ export default async function handler(req, res) {
       attendee_college = '',
       promo_code = null,
       amount_paid = 2000,
+      pass_count = 1,
+      members = null,
+      allow_additional = false,
     } = req.body;
 
     if (!razorpay_payment_id || !attendee_name || !attendee_email) {
       return res.status(400).json({ error: 'Payment ID, Attendee Name, and Email are required.' });
     }
 
+    const cleanPayId = String(razorpay_payment_id).trim();
+    const leadName = String(attendee_name).trim();
+    const leadEmail = String(attendee_email).trim().toLowerCase();
+    const leadPhone = String(attendee_phone).trim();
+    const leadCollege = String(attendee_college).trim() || 'Cerebrexia Delegate';
+    const rawCount = Number(pass_count);
+    const requestedCount = Number.isFinite(rawCount) ? Math.min(Math.max(Math.trunc(rawCount), 1), 50) : 1;
+    const paidAmountNum = Number(amount_paid) || (requestedCount * 2000);
+
+    let pooledTransporter = null;
     try {
+      if (getGmailConfig().configured) {
+        try {
+          pooledTransporter = createGmailTransporter({ pool: true });
+        } catch (_) {}
+      }
+
+      const { data: existingTkts } = await supabase
+        .from('tickets')
+        .select('*')
+        .filter('metadata->>razorpay_payment_id', 'eq', cleanPayId);
+      const existingList = Array.isArray(existingTkts) ? existingTkts : [];
+
+      const normalizeMember = (rawMember, index, offset = 0) => {
+        const mName = String(rawMember?.name || '').trim() || (
+          requestedCount === 1 && offset === 0
+            ? leadName
+            : (index === 0 && offset === 0 ? leadName : `${leadName} (${offset + index + 1})`)
+        );
+        const nameParts = mName.split(/\s+/);
+        const mEmail = String(rawMember?.email || '').trim().toLowerCase() || leadEmail;
+        const mPhone = String(rawMember?.phone || '').trim() || leadPhone;
+        const mCollege = String(rawMember?.college || '').trim() || leadCollege;
+        return {
+          role: offset === 0 && index === 0 ? 'LEAD' : `MEMBER_${offset + index + 1}`,
+          full_name: mName,
+          first_name: nameParts[0] || leadName,
+          surname: nameParts.slice(1).join(' ') || '',
+          email: mEmail,
+          phone_number: mPhone,
+          college_name: mCollege,
+        };
+      };
+
+      // Case A: Existing passes already present for this Payment ID AND operator wants additional passes added
+      if (existingList.length > 0 && allow_additional) {
+        const baseNum = createTicketNumber('BR');
+        const newTicketsPayload = [];
+        for (let i = 0; i < requestedCount; i++) {
+          const m = normalizeMember(Array.isArray(members) ? members[i] : null, i, existingList.length);
+          const idxNum = existingList.length + i + 1;
+          newTicketsPayload.push({
+            ticket_number: `${baseNum}-${String(idxNum).padStart(2, '0')}`,
+            basic_registration_id: existingList[0]?.basic_registration_id || null,
+            user_id: existingList[0]?.user_id || null,
+            attendee_name: m.full_name,
+            attendee_email: m.email,
+            attendee_phone: m.phone_number,
+            attendee_college: m.college_name,
+            role: `MEMBER_${idxNum}`,
+            qr_token: createSecureToken(),
+            pass_type: 'BASIC_REGISTRATION_PRONITES',
+            payment_status: 'PAID',
+            metadata: {
+              group_size: existingList.length + requestedCount,
+              member_index: idxNum,
+              member_role: `MEMBER_${idxNum}`,
+              razorpay_payment_id: cleanPayId,
+              promo_code: promo_code || null,
+              source: 'SERVER_VERIFIED',
+              added_by: operatorName,
+            },
+          });
+        }
+
+        const { data: insertedNew, error: insErr } = await supabase
+          .from('tickets')
+          .insert(newTicketsPayload)
+          .select();
+        if (insErr) {
+          throw new Error(`Failed to insert additional passes: ${insErr.message}`);
+        }
+
+        const allTickets = [...existingList, ...(insertedNew || newTicketsPayload)];
+        try {
+          await supabase.from('payment_reconciliations').upsert(
+            {
+              razorpay_payment_id: cleanPayId,
+              lead_name: existingList[0]?.attendee_name || leadName,
+              lead_email: (existingList[0]?.attendee_email || leadEmail).toLowerCase(),
+              lead_phone: existingList[0]?.attendee_phone || leadPhone,
+              lead_college: existingList[0]?.attendee_college || leadCollege,
+              ticket_count: allTickets.length,
+              ticket_numbers: allTickets.map((t) => t.ticket_number),
+              attendee_names: allTickets.map((t) => t.attendee_name),
+              attendee_emails: allTickets.map((t) => (t.attendee_email || '').toLowerCase()),
+              amount_paid: paidAmountNum,
+              promo_code: promo_code || null,
+              payment_status: 'PAID',
+              source: 'SERVER_VERIFIED',
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: 'razorpay_payment_id' }
+          );
+        } catch (_) {}
+
+        const emailResults = await Promise.allSettled(
+          (insertedNew || []).map((t) => sendTicketEmailDirect(t, allTickets.length, { transporter: pooledTransporter }))
+        );
+        const emailsSent = emailResults.filter((r) => r.status === 'fulfilled' && r.value?.success && !r.value?.suppressed).length;
+
+        return res.status(200).json({
+          success: true,
+          ticket: insertedNew?.[0] || null,
+          tickets: insertedNew || [],
+          alreadyRecorded: false,
+          message: `Added ${insertedNew?.length || requestedCount} additional pass(es) to ${cleanPayId} and emailed ${emailsSent} QR pass(es)!`,
+        });
+      }
+
+      // Case B: Fresh issuance (1 or N passes via finalizeBasicRegistration)
+      const groupMembersList = Array.from({ length: requestedCount }, (_, i) =>
+        normalizeMember(Array.isArray(members) ? members[i] : null, i, 0)
+      );
+
       const result = await finalizeBasicRegistration(supabase, {
         payment: {
-          id: String(razorpay_payment_id).trim(),
-          amount: Math.round((Number(amount_paid) || 2000) * 100),
-          email: String(attendee_email).trim().toLowerCase(),
-          contact: String(attendee_phone).trim(),
+          id: cleanPayId,
+          amount: Math.round(paidAmountNum * 100),
+          email: leadEmail,
+          contact: leadPhone,
           notes: {
-            name: String(attendee_name).trim(),
-            college: String(attendee_college).trim(),
+            name: leadName,
+            college: leadCollege,
             promo_code: promo_code || null,
+            registration_type: requestedCount > 1 ? 'GROUP' : 'SINGLE',
+            group_size: String(requestedCount),
           },
         },
         brPayload: {
-          first_name: String(attendee_name).trim().split(/\s+/)[0] || '',
-          last_name: String(attendee_name).trim().split(/\s+/).slice(1).join(' ') || '',
-          email: String(attendee_email).trim().toLowerCase(),
-          phone_number: String(attendee_phone).trim(),
-          college_name: String(attendee_college).trim(),
+          first_name: leadName.split(/\s+/)[0] || '',
+          last_name: leadName.split(/\s+/).slice(1).join(' ') || '',
+          email: leadEmail,
+          phone_number: leadPhone,
+          college_name: leadCollege,
+          registration_type: requestedCount > 1 ? 'GROUP' : 'SINGLE',
+          group_size: requestedCount,
+          group_members: groupMembersList,
           promo_code: promo_code || null,
-          final_amount: Number(amount_paid) || 2000,
+          final_amount: paidAmountNum,
         },
         sendEmail: true,
+        transporter: pooledTransporter,
       });
 
       const primaryTicket = result.tickets?.[0] || null;
       return res.status(200).json({
         success: true,
         ticket: primaryTicket,
+        tickets: result.tickets || [],
         alreadyRecorded: result.alreadyRecorded,
         message: result.alreadyRecorded
-          ? `Pass ${primaryTicket?.ticket_number || ''} was already present (database statuses refreshed)!`
-          : `Pass ${primaryTicket?.ticket_number || ''} issued and emailed to ${attendee_email}!`,
+          ? `${result.tickets?.length || 1} pass(es) already exist for ${cleanPayId}. Check "Add additional pass(es)" to append more, or click Resend All.`
+          : `Issued ${result.tickets?.length || requestedCount} pass(es) (${(result.tickets || []).map((t) => t.ticket_number).join(', ')}) and emailed ${result.emailsSent} QR pass(es)!`,
       });
     } catch (err) {
       return res.status(500).json({ error: 'Could not issue pass: ' + err.message });
+    } finally {
+      try { pooledTransporter?.close?.(); } catch (_) {}
     }
   }
 

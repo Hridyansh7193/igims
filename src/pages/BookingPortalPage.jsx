@@ -105,11 +105,13 @@ export default function BookingPortalPage({ setPage }) {
   const [searchError, setSearchError] = useState(null);
   const [resendingMap, setResendingMap] = useState({});
   const [resendStatusMap, setResendStatusMap] = useState({});
+  const [bulkResendLoading, setBulkResendLoading] = useState(false);
+  const [bulkResendStatus, setBulkResendStatus] = useState(null);
   const [editEmailMap, setEditEmailMap] = useState({});
   const [showEditEmailMap, setShowEditEmailMap] = useState({});
   const [verifyQRs, setVerifyQRs] = useState({});
   const [showMissingModal, setShowMissingModal] = useState(false);
-  const [missingForm, setMissingForm] = useState({
+  const buildDefaultMissingForm = (overrides = {}) => ({
     razorpay_payment_id: '',
     attendee_name: '',
     attendee_email: '',
@@ -117,7 +119,13 @@ export default function BookingPortalPage({ setPage }) {
     attendee_college: '',
     promo_code: '',
     amount_paid: 2000,
+    pass_count: 1,
+    use_same_details: true,
+    allow_additional: false,
+    members: [],
+    ...overrides,
   });
+  const [missingForm, setMissingForm] = useState(() => buildDefaultMissingForm());
   const [missingLoading, setMissingLoading] = useState(false);
   const [missingMessage, setMissingMessage] = useState(null);
   const [missingError, setMissingError] = useState(null);
@@ -387,13 +395,104 @@ export default function BookingPortalPage({ setPage }) {
     }
   };
 
-  // Handle Issue Missing Pass for Confirmed Payment
+  const openMissingPassModal = (overrides = {}) => {
+    setMissingError(null);
+    setMissingMessage(null);
+    setMissingForm(buildDefaultMissingForm(overrides));
+    setShowMissingModal(true);
+  };
+
+  const updateMissingPassCount = (rawCount) => {
+    const parsed = Math.min(50, Math.max(1, Number.parseInt(rawCount, 10) || 1));
+    setMissingForm((prev) => {
+      const nextMembers = Array.from({ length: parsed }, (_, idx) => {
+        const existing = prev.members?.[idx];
+        return existing || { name: '', email: '', phone: '', college: '' };
+      });
+      return {
+        ...prev,
+        pass_count: parsed,
+        members: nextMembers,
+      };
+    });
+  };
+
+  // Handle Bulk Resend All Passes for a Payment / Search Group
+  const handleResendAllPasses = async (razorpayPaymentId, ticketList = []) => {
+    const ticketNumbers = (ticketList || []).map((t) => t.ticket_number).filter(Boolean);
+    if (!razorpayPaymentId && ticketNumbers.length === 0) return;
+    setBulkResendLoading(true);
+    setBulkResendStatus(null);
+    try {
+      const res = await fetch('/api/portal-booking', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-portal-token': session?.token || '',
+        },
+        body: JSON.stringify({
+          action: 'resend-all-passes',
+          razorpay_payment_id: razorpayPaymentId || undefined,
+          ticket_numbers: ticketNumbers,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setBulkResendStatus({
+          success: false,
+          message: data.error || 'Failed to bulk resend passes.',
+        });
+      } else {
+        setBulkResendStatus({
+          success: true,
+          message: data.message || `Sent ${data.sent_count || ticketNumbers.length} pass email(s).`,
+        });
+        if (Array.isArray(data.per_ticket)) {
+          setResendStatusMap((prev) => {
+            const next = { ...prev };
+            data.per_ticket.forEach((item) => {
+              if (!item?.ticket_number) return;
+              next[item.ticket_number] = {
+                success: !!item.sent || !!item.suppressed,
+                message: item.suppressed
+                  ? `Email queued (preview suppressed) for ${item.to}`
+                  : item.sent
+                    ? `Pass re-sent to ${item.to}`
+                    : item.error || 'Failed to send',
+              };
+            });
+            return next;
+          });
+        }
+      }
+    } catch (err) {
+      setBulkResendStatus({ success: false, message: err.message });
+    } finally {
+      setBulkResendLoading(false);
+    }
+  };
+
+  // Handle Issue Missing Pass (Single or Multi-Pass) for Confirmed Payment
   const handleIssueMissingPass = async (e) => {
     if (e) e.preventDefault();
     if (!missingForm.razorpay_payment_id.trim() || !missingForm.attendee_name.trim() || !missingForm.attendee_email.trim()) {
       setMissingError('Please fill in Payment ID, Attendee Name, and Email.');
       return;
     }
+    const count = Math.min(50, Math.max(1, Number.parseInt(missingForm.pass_count, 10) || 1));
+    const customMembers =
+      !missingForm.use_same_details && count > 1
+        ? Array.from({ length: count }, (_, idx) => {
+            const m = missingForm.members?.[idx] || {};
+            return {
+              name: (m.name || '').trim() || missingForm.attendee_name.trim(),
+              email: (m.email || '').trim() || missingForm.attendee_email.trim(),
+              phone: (m.phone || '').trim() || missingForm.attendee_phone.trim(),
+              college: (m.college || '').trim() || missingForm.attendee_college.trim(),
+            };
+          })
+        : undefined;
+
     setMissingLoading(true);
     setMissingError(null);
     setMissingMessage(null);
@@ -406,14 +505,23 @@ export default function BookingPortalPage({ setPage }) {
         },
         body: JSON.stringify({
           action: 'issue-missing-pass',
-          ...missingForm,
+          razorpay_payment_id: missingForm.razorpay_payment_id.trim(),
+          attendee_name: missingForm.attendee_name.trim(),
+          attendee_email: missingForm.attendee_email.trim(),
+          attendee_phone: missingForm.attendee_phone.trim(),
+          attendee_college: missingForm.attendee_college.trim(),
+          promo_code: missingForm.promo_code.trim(),
+          amount_paid: Number(missingForm.amount_paid) || 2000,
+          pass_count: count,
+          allow_additional: !!missingForm.allow_additional,
+          members: customMembers,
         }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
         setMissingError(data.error || 'Failed to issue missing pass.');
       } else {
-        setMissingMessage(data.message || 'Missing pass issued and emailed successfully!');
+        setMissingMessage(data.message || `Issued and emailed ${count} pass(es) successfully!`);
         setSearchQuery(missingForm.razorpay_payment_id.trim());
         setTimeout(() => {
           setShowMissingModal(false);
@@ -1407,22 +1515,16 @@ export default function BookingPortalPage({ setPage }) {
 
               <button
                 type="button"
-                onClick={() => {
-                  setMissingForm({
+                onClick={() =>
+                  openMissingPassModal({
                     razorpay_payment_id: searchQuery.startsWith('pay_') ? searchQuery : '',
-                    attendee_name: '',
                     attendee_email: searchQuery.includes('@') ? searchQuery : '',
-                    attendee_phone: '',
-                    attendee_college: '',
-                    promo_code: '',
-                    amount_paid: 2000,
-                  });
-                  setShowMissingModal(true);
-                }}
+                  })
+                }
                 className="crx-btn"
                 style={{ padding: '0 16px', fontSize: 12, minHeight: 44 }}
               >
-                + Issue Missing Pass
+                + Issue Missing Pass(es)
               </button>
 
               <button
@@ -1617,9 +1719,94 @@ export default function BookingPortalPage({ setPage }) {
                   )}
 
                   {/* Grid of Matched Passes */}
-                  <h3 className="crx-display" style={{ fontSize: 16, color: '#fff', margin: '0 0 14px', letterSpacing: 1 }}>
-                    ISSUED BASIC REGISTRATION (BR) PASSES ({searchResult.tickets?.length || 0}):
-                  </h3>
+                  {(() => {
+                    const matchedTickets = searchResult.tickets || [];
+                    const primaryPayId =
+                      searchResult.reconciliations?.[0]?.razorpay_payment_id ||
+                      matchedTickets.find((t) => t.razorpay_payment_id)?.razorpay_payment_id ||
+                      (searchQuery.trim().startsWith('pay_') ? searchQuery.trim() : '');
+                    const leadTicket = matchedTickets[0] || {};
+                    return (
+                      <>
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 12,
+                            marginBottom: 14,
+                          }}
+                        >
+                          <h3 className="crx-display" style={{ fontSize: 16, color: '#fff', margin: 0, letterSpacing: 1 }}>
+                            ISSUED BASIC REGISTRATION (BR) PASSES ({matchedTickets.length}):
+                          </h3>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+                            {primaryPayId && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openMissingPassModal({
+                                    razorpay_payment_id: primaryPayId,
+                                    attendee_name: leadTicket.attendee_name || '',
+                                    attendee_email: leadTicket.attendee_email || '',
+                                    attendee_phone: leadTicket.attendee_phone || '',
+                                    attendee_college: leadTicket.college || '',
+                                    allow_additional: matchedTickets.length > 0,
+                                    pass_count: 1,
+                                  })
+                                }
+                                className="crx-btn"
+                                style={{
+                                  padding: '8px 14px',
+                                  fontSize: 11,
+                                  fontWeight: 700,
+                                  background: 'rgba(212, 175, 55, 0.14)',
+                                  border: '1px solid rgba(212, 175, 55, 0.45)',
+                                  color: 'var(--crx-gold, #D4AF37)',
+                                }}
+                              >
+                                + ISSUE MORE PASSES FOR {primaryPayId}
+                              </button>
+                            )}
+                            {matchedTickets.length > 1 && (
+                              <button
+                                type="button"
+                                disabled={bulkResendLoading}
+                                onClick={() => handleResendAllPasses(primaryPayId, matchedTickets)}
+                                className="crx-btn gold"
+                                style={{ padding: '8px 16px', fontSize: 11, fontWeight: 700 }}
+                              >
+                                {bulkResendLoading
+                                  ? 'SENDING ALL PASSES...'
+                                  : `RESEND ALL (${matchedTickets.length}) PASSES`}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {bulkResendStatus && (
+                          <div
+                            style={{
+                              marginBottom: 16,
+                              padding: '10px 14px',
+                              borderRadius: 10,
+                              fontSize: 12,
+                              background: bulkResendStatus.success
+                                ? 'rgba(34, 197, 94, 0.12)'
+                                : 'rgba(239, 68, 68, 0.12)',
+                              border: `1px solid ${
+                                bulkResendStatus.success ? 'rgba(34, 197, 94, 0.35)' : 'rgba(239, 68, 68, 0.35)'
+                              }`,
+                              color: bulkResendStatus.success ? '#86efac' : '#fca5a5',
+                            }}
+                          >
+                            {bulkResendStatus.message}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
 
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 16 }}>
                     {(searchResult.tickets || []).map((t) => {
@@ -1871,22 +2058,16 @@ export default function BookingPortalPage({ setPage }) {
 
                   <button
                     type="button"
-                    onClick={() => {
-                      setMissingForm({
+                    onClick={() =>
+                      openMissingPassModal({
                         razorpay_payment_id: searchQuery.startsWith('pay_') ? searchQuery : '',
-                        attendee_name: '',
                         attendee_email: searchQuery.includes('@') ? searchQuery : '',
-                        attendee_phone: '',
-                        attendee_college: '',
-                        promo_code: '',
-                        amount_paid: 2000,
-                      });
-                      setShowMissingModal(true);
-                    }}
+                      })
+                    }
                     className="crx-btn gold"
                     style={{ padding: '12px 28px', fontSize: 13, fontWeight: 700 }}
                   >
-                    + ISSUE MISSING PASS FOR VERIFIED PAYMENT
+                    + ISSUE MISSING PASS(ES) FOR VERIFIED PAYMENT
                   </button>
                 </div>
               )}
@@ -1913,7 +2094,9 @@ export default function BookingPortalPage({ setPage }) {
             >
               <div
                 style={{
-                  maxWidth: 520,
+                  maxWidth: 620,
+                  maxHeight: '90vh',
+                  overflowY: 'auto',
                   width: '100%',
                   background: 'linear-gradient(145deg, rgba(24, 7, 13, 0.98) 0%, rgba(12, 4, 7, 1) 100%)',
                   border: '1px solid rgba(212, 175, 55, 0.4)',
@@ -1924,7 +2107,7 @@ export default function BookingPortalPage({ setPage }) {
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
                   <h3 className="crx-display" style={{ fontSize: 18, color: '#fff', margin: 0 }}>
-                    ISSUE MISSING BR PASS
+                    ISSUE MISSING / ADDITIONAL BR PASSES
                   </h3>
                   <button
                     type="button"
@@ -1937,40 +2120,146 @@ export default function BookingPortalPage({ setPage }) {
 
                 <p style={{ fontSize: 12, color: 'var(--cream)', margin: '0 0 16px', lineHeight: 1.5 }}>
                   Only use this if you have <strong>confirmed in Razorpay Dashboard</strong> that this payment is{' '}
-                  <strong style={{ color: '#86efac' }}>CAPTURED</strong>. An official BR ticket and QR entry pass will be generated and emailed
-                  immediately.
+                  <strong style={{ color: '#86efac' }}>CAPTURED</strong>. Issue 1 or multiple official BR passes &amp; QR codes under this Razorpay Payment ID.
                 </p>
 
                 <form onSubmit={handleIssueMissingPass} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                  <div>
-                    <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--cream)', display: 'block', marginBottom: 4 }}>
-                      Razorpay Payment ID * (e.g. pay_QXXXXXXXXXXXXX)
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="pay_..."
-                      value={missingForm.razorpay_payment_id}
-                      onChange={(e) => setMissingForm({ ...missingForm, razorpay_payment_id: e.target.value })}
+                  <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
+                    <div>
+                      <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--cream)', display: 'block', marginBottom: 4 }}>
+                        Razorpay Payment ID * (e.g. pay_QXXXXXXXXXXXXX)
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="pay_..."
+                        value={missingForm.razorpay_payment_id}
+                        onChange={(e) => setMissingForm({ ...missingForm, razorpay_payment_id: e.target.value })}
+                        style={{
+                          width: '100%',
+                          padding: '9px 12px',
+                          borderRadius: 8,
+                          background: 'rgba(0,0,0,0.6)',
+                          border: '1px solid rgba(255,255,255,0.15)',
+                          color: '#fff',
+                          fontSize: 12,
+                          fontFamily: 'monospace',
+                          outline: 'none',
+                          boxSizing: 'border-box',
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--cream)', display: 'block', marginBottom: 4 }}>
+                        Amount Paid (₹)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={missingForm.amount_paid}
+                        onChange={(e) => setMissingForm({ ...missingForm, amount_paid: e.target.value })}
+                        style={{
+                          width: '100%',
+                          padding: '9px 12px',
+                          borderRadius: 8,
+                          background: 'rgba(0,0,0,0.6)',
+                          border: '1px solid rgba(255,255,255,0.15)',
+                          color: '#fff',
+                          fontSize: 12,
+                          outline: 'none',
+                          boxSizing: 'border-box',
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Pass Count Selector */}
+                  <div
+                    style={{
+                      padding: 12,
+                      borderRadius: 10,
+                      background: 'rgba(212, 175, 55, 0.08)',
+                      border: '1px solid rgba(212, 175, 55, 0.25)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                      <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--crx-gold, #D4AF37)' }}>
+                        HOW MANY PASSES TO ISSUE (1–50)? *
+                      </label>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        {[1, 2, 3, 4, 5, 10].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => updateMissingPassCount(preset)}
+                            style={{
+                              padding: '4px 9px',
+                              borderRadius: 6,
+                              fontSize: 11,
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              border:
+                                Number(missingForm.pass_count) === preset
+                                  ? '1px solid var(--crx-gold, #D4AF37)'
+                                  : '1px solid rgba(255,255,255,0.18)',
+                              background:
+                                Number(missingForm.pass_count) === preset
+                                  ? 'rgba(212, 175, 55, 0.25)'
+                                  : 'rgba(0,0,0,0.5)',
+                              color: Number(missingForm.pass_count) === preset ? 'var(--crx-gold, #D4AF37)' : '#fff',
+                            }}
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                        <input
+                          type="number"
+                          min={1}
+                          max={50}
+                          value={missingForm.pass_count}
+                          onChange={(e) => updateMissingPassCount(e.target.value)}
+                          style={{
+                            width: 62,
+                            padding: '5px 8px',
+                            borderRadius: 6,
+                            background: 'rgba(0,0,0,0.7)',
+                            border: '1px solid rgba(212, 175, 55, 0.45)',
+                            color: '#fff',
+                            fontSize: 12,
+                            fontWeight: 700,
+                            textAlign: 'center',
+                            outline: 'none',
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <label
                       style={{
-                        width: '100%',
-                        padding: '9px 12px',
-                        borderRadius: 8,
-                        background: 'rgba(0,0,0,0.6)',
-                        border: '1px solid rgba(255,255,255,0.15)',
-                        color: '#fff',
-                        fontSize: 12,
-                        fontFamily: 'monospace',
-                        outline: 'none',
-                        boxSizing: 'border-box',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        marginTop: 10,
+                        fontSize: 11,
+                        color: 'var(--cream)',
+                        cursor: 'pointer',
                       }}
-                    />
+                    >
+                      <input
+                        type="checkbox"
+                        checked={!!missingForm.allow_additional}
+                        onChange={(e) => setMissingForm({ ...missingForm, allow_additional: e.target.checked })}
+                      />
+                      <span>
+                        Add as <strong>additional pass(es)</strong> even if this Payment ID already has issued pass(es)
+                      </span>
+                    </label>
                   </div>
 
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                     <div>
                       <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--cream)', display: 'block', marginBottom: 4 }}>
-                        Attendee Name *
+                        Lead Attendee Name *
                       </label>
                       <input
                         type="text"
@@ -1993,7 +2282,7 @@ export default function BookingPortalPage({ setPage }) {
                     </div>
                     <div>
                       <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--cream)', display: 'block', marginBottom: 4 }}>
-                        Attendee Phone
+                        Lead Attendee Phone
                       </label>
                       <input
                         type="tel"
@@ -2017,7 +2306,7 @@ export default function BookingPortalPage({ setPage }) {
 
                   <div>
                     <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--cream)', display: 'block', marginBottom: 4 }}>
-                      Attendee Email * (QR pass will be delivered here)
+                      Lead Attendee Email * (QR pass will be delivered here)
                     </label>
                     <input
                       type="email"
@@ -2087,6 +2376,135 @@ export default function BookingPortalPage({ setPage }) {
                     </div>
                   </div>
 
+                  {Number(missingForm.pass_count) > 1 && (
+                    <div
+                      style={{
+                        padding: 12,
+                        borderRadius: 10,
+                        background: 'rgba(0,0,0,0.4)',
+                        border: '1px solid rgba(255,255,255,0.12)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                        <span style={{ fontSize: 11, fontWeight: 700, color: '#fff' }}>
+                          ATTENDEE DETAILS FOR {missingForm.pass_count} PASSES
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setMissingForm((prev) => ({
+                              ...prev,
+                              use_same_details: !prev.use_same_details,
+                            }))
+                          }
+                          style={{
+                            padding: '4px 10px',
+                            borderRadius: 6,
+                            fontSize: 10,
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            background: 'rgba(212, 175, 55, 0.16)',
+                            border: '1px solid rgba(212, 175, 55, 0.4)',
+                            color: 'var(--crx-gold, #D4AF37)',
+                          }}
+                        >
+                          {missingForm.use_same_details
+                            ? 'ENTER SEPARATE DETAILS PER PASS'
+                            : 'USE LEAD DETAILS FOR ALL'}
+                        </button>
+                      </div>
+
+                      {missingForm.use_same_details ? (
+                        <p style={{ margin: 0, fontSize: 11, color: 'var(--muted)' }}>
+                          All {missingForm.pass_count} unique BR tickets &amp; QR codes will be issued to{' '}
+                          <strong style={{ color: '#fff' }}>{missingForm.attendee_name || 'Lead Attendee'}</strong> and emailed to{' '}
+                          <strong style={{ color: '#fff' }}>{missingForm.attendee_email || 'Lead Email'}</strong>.
+                        </p>
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 220, overflowY: 'auto' }}>
+                          <p style={{ margin: 0, fontSize: 10, color: 'var(--muted)' }}>
+                            Leave Name/Email blank on any row to inherit the Lead Attendee details above.
+                          </p>
+                          {Array.from({ length: Number(missingForm.pass_count) }, (_, idx) => {
+                            const row = missingForm.members?.[idx] || {};
+                            const updateRow = (field, val) => {
+                              setMissingForm((prev) => {
+                                const nextMembers = Array.from({ length: Number(prev.pass_count) || 1 }, (__, i) => ({
+                                  name: prev.members?.[i]?.name || '',
+                                  email: prev.members?.[i]?.email || '',
+                                  phone: prev.members?.[i]?.phone || '',
+                                  college: prev.members?.[i]?.college || '',
+                                }));
+                                nextMembers[idx] = { ...nextMembers[idx], [field]: val };
+                                return { ...prev, members: nextMembers };
+                              });
+                            };
+                            return (
+                              <div
+                                key={idx}
+                                style={{
+                                  display: 'grid',
+                                  gridTemplateColumns: '64px 1fr 1fr 110px',
+                                  gap: 6,
+                                  alignItems: 'center',
+                                }}
+                              >
+                                <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--crx-gold, #D4AF37)' }}>
+                                  Pass #{idx + 1}
+                                </span>
+                                <input
+                                  type="text"
+                                  placeholder={missingForm.attendee_name || `Attendee ${idx + 1}`}
+                                  value={row.name || ''}
+                                  onChange={(e) => updateRow('name', e.target.value)}
+                                  style={{
+                                    padding: '6px 8px',
+                                    borderRadius: 6,
+                                    background: 'rgba(0,0,0,0.65)',
+                                    border: '1px solid rgba(255,255,255,0.15)',
+                                    color: '#fff',
+                                    fontSize: 11,
+                                    outline: 'none',
+                                  }}
+                                />
+                                <input
+                                  type="email"
+                                  placeholder={missingForm.attendee_email || 'email@gmail.com'}
+                                  value={row.email || ''}
+                                  onChange={(e) => updateRow('email', e.target.value)}
+                                  style={{
+                                    padding: '6px 8px',
+                                    borderRadius: 6,
+                                    background: 'rgba(0,0,0,0.65)',
+                                    border: '1px solid rgba(255,255,255,0.15)',
+                                    color: '#fff',
+                                    fontSize: 11,
+                                    outline: 'none',
+                                  }}
+                                />
+                                <input
+                                  type="tel"
+                                  placeholder={missingForm.attendee_phone || 'Phone'}
+                                  value={row.phone || ''}
+                                  onChange={(e) => updateRow('phone', e.target.value)}
+                                  style={{
+                                    padding: '6px 8px',
+                                    borderRadius: 6,
+                                    background: 'rgba(0,0,0,0.65)',
+                                    border: '1px solid rgba(255,255,255,0.15)',
+                                    color: '#fff',
+                                    fontSize: 11,
+                                    outline: 'none',
+                                  }}
+                                />
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {missingError && (
                     <div style={{ color: '#fca5a5', fontSize: 12, background: 'rgba(239, 68, 68, 0.15)', padding: '8px 12px', borderRadius: 6 }}>
                       {missingError}
@@ -2114,7 +2532,11 @@ export default function BookingPortalPage({ setPage }) {
                       className="crx-btn gold"
                       style={{ flex: 2, justifyContent: 'center', fontSize: 12, fontWeight: 700 }}
                     >
-                      {missingLoading ? 'ISSUING PASS...' : 'GENERATE & EMAIL PASS →'}
+                      {missingLoading
+                        ? `ISSUING ${missingForm.pass_count} PASS(ES)...`
+                        : Number(missingForm.pass_count) > 1
+                          ? `GENERATE & EMAIL ${missingForm.pass_count} PASSES →`
+                          : 'GENERATE & EMAIL PASS →'}
                     </button>
                   </div>
                 </form>
