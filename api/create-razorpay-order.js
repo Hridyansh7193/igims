@@ -99,14 +99,16 @@ export default async function handler(req, res) {
 
   let safeNotes = undefined;
   if (notes && typeof notes === 'object') {
-    safeNotes = {};
+    const entries = {};
     for (const [k, v] of Object.entries(notes)) {
       if (typeof k === 'string' && v != null) {
         const cleanKey = toAscii(k, 40);
         const cleanVal = toAscii(v, 250);
-        if (cleanKey) safeNotes[cleanKey] = cleanVal;
+        if (cleanKey && cleanVal !== '') entries[cleanKey] = cleanVal;
       }
+      if (Object.keys(entries).length >= 15) break;
     }
+    if (Object.keys(entries).length > 0) safeNotes = entries;
   }
 
   if (!isPaymentsEnabled()) {
@@ -161,8 +163,14 @@ export default async function handler(req, res) {
     const data = await rzpRes.json();
 
     if (!rzpRes.ok) {
-      console.error('[create-razorpay-order] Razorpay API error:', data);
-      return res.status(rzpRes.status).json({ error: 'Failed to create payment order' });
+      const rzpMsg = data?.error?.description || data?.error?.reason || `HTTP ${rzpRes.status}`;
+      console.error('[create-razorpay-order] Razorpay API error:', rzpRes.status, data);
+      return res.status(rzpRes.status).json({
+        error:
+          rzpRes.status === 401
+            ? 'Payment gateway authentication failed: RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Vercel do not match or were revoked.'
+            : `Failed to create payment order: ${rzpMsg}`,
+      });
     }
 
     return res.status(200).json({
