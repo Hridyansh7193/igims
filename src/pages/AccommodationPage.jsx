@@ -27,7 +27,7 @@ import { useAuth } from '../context/AuthContext';
 import { fetchParticipantProfile } from '../lib/eventsService';
 import {
   bookAccommodationWithRazorpay,
-  fetchUserAccommodation,
+  getAccommodationBookings,
 } from '../lib/accommodationService';
 import {
   ACCOMMODATION_FACTS,
@@ -90,7 +90,9 @@ export default function AccommodationPage() {
   const [profile, setProfile] = useState(null);
   const [phoneInput, setPhoneInput] = useState('');
   const [collegeInput, setCollegeInput] = useState('');
-  const [confirmedBooking, setConfirmedBooking] = useState(null);
+  const [confirmedBookings, setConfirmedBookings] = useState([]);
+  const [showBookingForm, setShowBookingForm] = useState(false);
+  const confirmedBooking = confirmedBookings[0] || null;
   const [paying, setPaying] = useState(false);
   const [bookError, setBookError] = useState(null);
 
@@ -99,7 +101,8 @@ export default function AccommodationPage() {
   // Load existing profile & booking
   useEffect(() => {
     if (!user) {
-      setConfirmedBooking(null);
+      setConfirmedBookings([]);
+      setShowBookingForm(false);
       return;
     }
     fetchParticipantProfile(user.id, user.user_metadata).then((p) => {
@@ -112,8 +115,10 @@ export default function AccommodationPage() {
       }
     });
 
-    fetchUserAccommodation(user.id).then((b) => {
-      if (b) setConfirmedBooking(b);
+    getAccommodationBookings(user.id).then((list) => {
+      if (Array.isArray(list) && list.length > 0) {
+        setConfirmedBookings(list);
+      }
     });
   }, [user]);
 
@@ -175,7 +180,8 @@ export default function AccommodationPage() {
         gender: selectedGender,
         selectedDates: selectedDateLabels,
         onSuccess: (saved) => {
-          setConfirmedBooking(saved);
+          setConfirmedBookings((prev) => [saved, ...prev]);
+          setShowBookingForm(false);
           setPaying(false);
         },
         onError: (err) => {
@@ -186,7 +192,8 @@ export default function AccommodationPage() {
         },
       });
       if (booking) {
-        setConfirmedBooking(booking);
+        setConfirmedBookings((prev) => [booking, ...prev]);
+        setShowBookingForm(false);
       }
     } catch (err) {
       if (!err?.cancelled) {
@@ -327,7 +334,7 @@ export default function AccommodationPage() {
             {/* Ambient corner glow */}
             <div style={{ position: 'absolute', top: -60, right: -60, width: 200, height: 200, background: 'rgba(220,38,38,0.18)', filter: 'blur(60px)', borderRadius: '50%', pointerEvents: 'none' }} />
 
-            {confirmedBooking ? (
+            {confirmedBooking && !showBookingForm ? (
               /* ── CONFIRMED PASS CARD ─────────────────────────────────────── */
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 20 }}>
@@ -394,14 +401,26 @@ export default function AccommodationPage() {
                   <p style={{ margin: 0, fontSize: 12.5, color: 'var(--muted)' }}>
                     &bull; Carry your College ID / Aadhaar card at hostel check-in desk.
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => window.print()}
-                    className="crx-btn"
-                    style={{ background: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', fontSize: 12 }}
-                  >
-                    <Printer size={14} /> Print / Save Voucher
-                  </button>
+                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                    {confirmedBookings.length < 10 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowBookingForm(true)}
+                        className="crx-btn"
+                        style={{ background: 'linear-gradient(135deg, #C0392B 0%, #D4500A 100%)', border: 'none', color: '#fff', fontSize: 12 }}
+                      >
+                        Book Another Ticket ({confirmedBookings.length}/10)
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="crx-btn"
+                      style={{ background: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', fontSize: 12 }}
+                    >
+                      <Printer size={14} /> Print / Save Voucher
+                    </button>
+                  </div>
                 </div>
               </div>
             ) : (
