@@ -4,6 +4,7 @@ import Reveal from '../components/common/Reveal';
 import Sticker from '../components/common/Sticker';
 import { NIGHTS, DAY_LINEUP } from '../constants/pronitesData';
 import { useIsNarrow } from '../hooks/useIsNarrow';
+import { useAdaptiveVideo } from '../hooks/useAdaptiveVideo';
 
 import bandsImg from '../assets/events/bands.webp';
 import concertImg from '../assets/events/concert.webp';
@@ -87,14 +88,87 @@ function NightCard({ n, i }) {
   );
 }
 
-function ArtistSpotlight({ a, i, narrow }) {
-  const reverse = false;
+function SpotlightMedia({ a, canLoadMedia }) {
+  const posterSrc = a.poster || IMG_MAP[a.img];
+  const {
+    containerRef,
+    videoRef,
+    shouldLoadVideo,
+    videoReady,
+    handlePlaying,
+    handleError,
+  } = useAdaptiveVideo({ enabled: Boolean(a.video) && canLoadMedia, threshold: 0.05 });
+
+  return (
+    <div
+      ref={containerRef}
+      style={{
+        minHeight: 260,
+        position: 'relative',
+        overflow: 'hidden',
+      }}
+    >
+      <img
+        src={posterSrc}
+        alt={a.name}
+        width={1100}
+        height={614}
+        loading="lazy"
+        decoding="async"
+        style={{
+          position: 'absolute',
+          inset: 0,
+          width: '100%',
+          height: '100%',
+          objectFit: 'cover',
+          objectPosition: 'center',
+          display: 'block',
+        }}
+      />
+      {a.video && shouldLoadVideo && (
+        <video
+          ref={videoRef}
+          src={a.video}
+          poster={posterSrc}
+          preload="none"
+          autoPlay
+          muted
+          loop
+          playsInline
+          onPlaying={handlePlaying}
+          onError={handleError}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            objectPosition: 'center',
+            opacity: videoReady ? 1 : 0,
+            transition: 'opacity 0.5s ease',
+            display: 'block',
+          }}
+        />
+      )}
+      <div
+        style={{
+          position: 'absolute',
+          inset: 0,
+          background: 'linear-gradient(180deg, rgba(10,5,5,0.15) 0%, rgba(10,5,5,0.55) 100%)',
+          pointerEvents: 'none',
+        }}
+      />
+    </div>
+  );
+}
+
+function ArtistSpotlight({ a, narrow, canLoadMedia }) {
   return (
     <Reveal delay={0.05}>
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: narrow ? '1fr' : reverse ? '1fr 1.1fr' : '1.1fr 1fr',
+          gridTemplateColumns: narrow ? '1fr' : '1.1fr 1fr',
           gap: 0,
           alignItems: 'stretch',
           border: '1px solid rgba(255,255,255,0.08)',
@@ -104,42 +178,12 @@ function ArtistSpotlight({ a, i, narrow }) {
           background: '#0A0505',
         }}
       >
-        <div
-          style={{
-            order: narrow ? 0 : reverse ? 2 : 1,
-            minHeight: 260,
-            position: 'relative',
-            overflow: 'hidden',
-          }}
-        >
-          <img
-            src={IMG_MAP[a.img]}
-            alt={a.name}
-            width={1100}
-            height={614}
-            loading="lazy"
-            decoding="async"
-            style={{
-              position: 'absolute',
-              inset: 0,
-              width: '100%',
-              height: '100%',
-              objectFit: 'cover',
-              objectPosition: 'center',
-              display: 'block',
-            }}
-          />
-          <div
-            style={{
-              position: 'absolute',
-              inset: 0,
-              background: 'linear-gradient(180deg, rgba(10,5,5,0.15) 0%, rgba(10,5,5,0.55) 100%)',
-            }}
-          />
+        <div style={{ order: narrow ? 0 : 1, display: 'grid' }}>
+          <SpotlightMedia a={a} canLoadMedia={canLoadMedia} />
         </div>
         <div
           style={{
-            order: narrow ? 1 : reverse ? 1 : 2,
+            order: narrow ? 1 : 2,
             padding: '32px 28px',
             display: 'flex',
             flexDirection: 'column',
@@ -187,14 +231,82 @@ function ArtistSpotlight({ a, i, narrow }) {
           >
             {a.role}
           </p>
-          <p style={{ fontSize: 13.5, color: 'var(--paper)', lineHeight: 1.75, margin: 0, maxWidth: 420 }}>{a.text}</p>
+          <p style={{ fontSize: 13.5, color: 'var(--paper)', lineHeight: 1.75, margin: 0, maxWidth: a.subparts ? 'none' : 420 }}>
+            {a.text}
+          </p>
+
+          {Array.isArray(a.subparts) && a.subparts.length > 0 && (
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: narrow ? '1fr' : '1fr 1fr',
+                gap: 12,
+                marginTop: 18,
+              }}
+            >
+              {a.subparts.map((sub, idx) => (
+                <div
+                  key={sub.part}
+                  style={{
+                    background: idx === 0
+                      ? 'linear-gradient(155deg, rgba(220,38,38,0.12) 0%, rgba(15,6,8,0.9) 100%)'
+                      : 'linear-gradient(155deg, rgba(212,175,55,0.12) 0%, rgba(15,10,6,0.9) 100%)',
+                    border: idx === 0
+                      ? '1px solid rgba(220,38,38,0.35)'
+                      : '1px solid rgba(212,175,55,0.35)',
+                    borderRadius: 12,
+                    padding: '14px 15px',
+                  }}
+                >
+                  <span
+                    style={{
+                      display: 'inline-block',
+                      fontSize: 9.5,
+                      fontWeight: 800,
+                      letterSpacing: 1.2,
+                      textTransform: 'uppercase',
+                      color: idx === 0 ? '#fca5a5' : 'var(--gold)',
+                      marginBottom: 6,
+                    }}
+                  >
+                    {sub.part}
+                  </span>
+                  <h4
+                    className="crx-display"
+                    style={{
+                      fontSize: 20,
+                      color: 'var(--cream)',
+                      margin: '0 0 2px',
+                      lineHeight: 1.15,
+                    }}
+                  >
+                    {sub.title}
+                  </h4>
+                  <p
+                    style={{
+                      fontSize: 10,
+                      letterSpacing: 0.8,
+                      textTransform: 'uppercase',
+                      color: 'var(--muted)',
+                      margin: '0 0 8px',
+                    }}
+                  >
+                    {sub.subtitle}
+                  </p>
+                  <p style={{ fontSize: 12, color: 'var(--paper)', lineHeight: 1.55, margin: 0 }}>
+                    {sub.text}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </Reveal>
   );
 }
 
-export default function PronitesPage() {
+export default function PronitesPage({ canLoadMedia = false }) {
   const narrow = useIsNarrow(760);
 
   return (
@@ -240,8 +352,8 @@ export default function PronitesPage() {
           </div>
         </Reveal>
 
-        {DAY_LINEUP.map((a, i) => (
-          <ArtistSpotlight key={a.no} a={a} i={i} narrow={narrow} />
+        {DAY_LINEUP.map((a) => (
+          <ArtistSpotlight key={a.no} a={a} narrow={narrow} canLoadMedia={canLoadMedia} />
         ))}
       </div>
     </section>

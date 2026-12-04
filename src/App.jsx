@@ -128,7 +128,7 @@ export default function App() {
           <Suspense fallback={<div style={{ minHeight: '70vh' }} />}>
             {page === 'home' && <HomePage setPage={navigateTo} revealHeroTitle={revealHeroTitle} canLoadMedia={introComplete} />}
             {page === 'events' && <EventsPage setPage={navigateTo} />}
-            {page === 'pronites' && <PronitesPage />}
+            {page === 'pronites' && <PronitesPage canLoadMedia={introComplete} />}
             {page === 'accommodation' && <AccommodationPage />}
             {page === 'about' && <AboutPage />}
             {page === 'contact' && <ContactPage />}

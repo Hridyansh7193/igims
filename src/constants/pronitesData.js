@@ -12,8 +12,8 @@ export const NIGHTS = [
     tag: 'Star Night',
     date: 'December 19, 2026',
     title: 'The Marquee Evening',
-    text: 'The biggest evening of the fest. A Bollywood singer, a fashion show and a DJ set — the night the whole campus turns up for.',
-    lineup: ['Bollywood Singer', 'Fashion Show', 'DJ'],
+    text: 'The biggest evening of the fest, split into two signature acts: live Bollywood music first, followed by the grand Fashion Show.',
+    lineup: ['Part 1 · Bollywood', 'Part 2 · Fashion Show'],
   },
   {
     key: 'pro',
@@ -33,14 +33,30 @@ export const DAY_LINEUP = [
     role: 'December 18, 2026',
     text: 'The fest opens with a Bollywood singer live on stage, followed by a DJ set that keeps the crowd moving long into the night.',
     img: 'pronite',
+    video: '/pronite-day1.mp4',
+    poster: '/pronite-day1-poster.webp',
   },
   {
     no: '02',
     tag: 'Day 2',
-    name: 'Bollywood Singer + Fashion Show + DJ',
+    name: 'Bollywood & Fashion Show',
     role: 'December 19, 2026',
-    text: 'The biggest evening of Cerebrexia: a Bollywood singer, the fashion show and a DJ set, all in one night.',
+    text: 'The marquee evening of Cerebrexia is divided into two back-to-back stage showcases:',
     img: 'dance',
+    subparts: [
+      {
+        part: 'Part 1',
+        title: 'Bollywood',
+        subtitle: 'Live Concert Performance',
+        text: 'A headline Bollywood singer takes the main stage with chart-topping hits and full live concert energy.',
+      },
+      {
+        part: 'Part 2',
+        title: 'Fashion Show',
+        subtitle: 'Runway & Couture Showcase',
+        text: 'The campus runway lights up with themed designer walks, choreography, and bold editorial fashion.',
+      },
+    ],
   },
   {
     no: '03',

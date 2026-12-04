@@ -43,7 +43,7 @@
       ]
     },
     {
-      "source": "/(events-bg\\.mp4|events-bg-mobile\\.mp4|events-section\\.mp4|events-bg-poster\\.webp|events-section-poster\\.webp|logo\\.jpg)",
+      "source": "/(events-bg\\.mp4|events-bg-mobile\\.mp4|events-section\\.mp4|pronite-day1\\.mp4|events-bg-poster\\.webp|events-section-poster\\.webp|pronite-day1-poster\\.webp|logo\\.jpg)",
       "headers": [
         {
           "key": "Cache-Control",
