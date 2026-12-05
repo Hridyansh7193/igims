@@ -41,6 +41,9 @@ export default function AdminPage({ setPage }) {
   const [loginError, setLoginError] = useState(null);
 
   // Promo Codes State
+  const [accountBEnabled, setAccountBEnabled] = useState(false);
+  const [accountBMeta, setAccountBMeta] = useState({ updated_at: null, updated_by: null });
+  const [togglingAccountB, setTogglingAccountB] = useState(false);
   const [promoCodes, setPromoCodes] = useState([]);
   const [writeConfigured, setWriteConfigured] = useState(true);
   const [loadingCodes, setLoadingCodes] = useState(false);
@@ -74,6 +77,17 @@ export default function AdminPage({ setPage }) {
     try {
       const { promoCodes: list, writeConfigured: canWrite } = await fetchAdminPromoCodes();
       setPromoCodes(list);
+      fetch('/api/admin-promo-codes?action=account-b-status', {
+        headers: { 'x-admin-token': session.token },
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d && typeof d.enabled === 'boolean') {
+            setAccountBEnabled(d.enabled);
+            setAccountBMeta({ updated_at: d.updated_at, updated_by: d.updated_by });
+          }
+        })
+        .catch(() => {});
       setWriteConfigured(canWrite);
     } catch (err) {
       console.error('[AdminPage] loadCodes error:', err);
@@ -473,6 +487,43 @@ export default function AdminPage({ setPage }) {
   }
 
   // ----------------------------------------------------
+  const handleToggleAccountB = async () => {
+    if (!session?.token || togglingAccountB) return;
+    const nextEnabled = !accountBEnabled;
+    if (
+      nextEnabled &&
+      !window.confirm('Enable Account B for 3:1 (A-A-A-B) payment rotation? Only enable after Razorpay domain approval.')
+    ) {
+      return;
+    }
+    setTogglingAccountB(true);
+    try {
+      const res = await fetch('/api/admin-promo-codes', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-admin-token': session.token,
+        },
+        body: JSON.stringify({ action: 'toggle-account-b', enabled: nextEnabled }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        handleLogout();
+        return;
+      }
+      if (res.ok && data.success) {
+        setAccountBEnabled(Boolean(data.enabled));
+        setAccountBMeta({ updated_at: data.updated_at, updated_by: data.updated_by });
+      } else {
+        alert(data.error || 'Failed to update Account B status.');
+      }
+    } catch (err) {
+      alert(err?.message || 'Network error updating Account B status.');
+    } finally {
+      setTogglingAccountB(false);
+    }
+  };
+
   // VIEW 2: AUTHENTICATED ADMIN PORTAL DASHBOARD
   // ----------------------------------------------------
   return (
@@ -582,6 +633,32 @@ export default function AdminPage({ setPage }) {
           </span>
         </div>
       )}
+
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, padding: '16px 20px', borderRadius: 14, background: 'rgba(255,255,255,0.03)', border: `1px solid ${accountBEnabled ? 'rgba(34,197,94,0.35)' : 'rgba(239,68,68,0.35)'}`, marginBottom: 20 }}>
+        <div>
+          <div style={{ fontSize: 13, fontWeight: 800, color: '#fff', letterSpacing: 0.5 }}>
+            Account B: <span style={{ color: accountBEnabled ? '#4ade80' : '#f87171' }}>{accountBEnabled ? 'ENABLED' : 'PAUSED'}</span>
+          </div>
+          <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
+            {accountBEnabled ? '3:1 A-A-A-B rotation active for new orders.' : 'Paused: all new orders route to Account A. Existing Account B webhooks/callbacks remain active.'}
+            {accountBMeta.updated_by ? ` · Last updated by ${accountBMeta.updated_by}` : ''}
+          </div>
+        </div>
+        <button
+          type="button"
+          disabled={togglingAccountB}
+          onClick={handleToggleAccountB}
+          className="crx-btn"
+          style={{
+            background: accountBEnabled ? 'rgba(239,68,68,0.18)' : 'rgba(34,197,94,0.18)',
+            border: `1px solid ${accountBEnabled ? '#ef4444' : '#22c55e'}`,
+            color: accountBEnabled ? '#fca5a5' : '#86efac',
+            fontSize: 12,
+          }}
+        >
+          {togglingAccountB ? 'Updating...' : accountBEnabled ? 'Pause Account B' : 'Enable Account B'}
+        </button>
+      </div>
 
       {/* Metrics Row */}
       <div

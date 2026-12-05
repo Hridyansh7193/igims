@@ -173,6 +173,54 @@ export default async function handler(req, res) {
     return res.status(401).json({ error: 'Unauthorized: Valid admin credentials or session required.' });
   }
 
+  // 3B. Account B Pause/Resume Switch (admin-only)
+  if (req.method === 'GET' && req.query?.action === 'account-b-status') {
+    const { data, error } = await supabase
+      .from('payment_rotation_counter')
+      .select('account_b_enabled, total_orders, updated_at, updated_by')
+      .eq('id', 1)
+      .maybeSingle();
+    if (error) {
+      return res.status(500).json({ error: error.message });
+    }
+    return res.status(200).json({
+      enabled: data?.account_b_enabled === true,
+      total_orders: Number(data?.total_orders || 0),
+      updated_at: data?.updated_at || null,
+      updated_by: data?.updated_by || null,
+    });
+  }
+
+  if (req.method === 'POST' && req.body?.action === 'toggle-account-b') {
+    if (typeof req.body?.enabled !== 'boolean') {
+      return res.status(400).json({ error: 'enabled (boolean) is required.' });
+    }
+    const adminUser = decodedSession?.user || (isDirectAuthed ? cfg.adminUsername : null);
+    if (!adminUser || typeof adminUser !== 'string' || !adminUser.trim()) {
+      return res.status(401).json({ error: 'Unauthorized: verified admin identity required.' });
+    }
+    const { data, error } = await supabase
+      .from('payment_rotation_counter')
+      .update({
+        account_b_enabled: req.body.enabled,
+        updated_by: String(adminUser).slice(0, 80),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', 1)
+      .select('account_b_enabled, total_orders, updated_at, updated_by')
+      .maybeSingle();
+    if (error) {
+      return res.status(500).json({ error: error.message });
+    }
+    return res.status(200).json({
+      success: true,
+      enabled: data?.account_b_enabled === true,
+      total_orders: Number(data?.total_orders || 0),
+      updated_at: data?.updated_at || null,
+      updated_by: data?.updated_by || null,
+    });
+  }
+
   // 4. GET: List all promo codes (active and inactive)
   if (req.method === 'GET') {
     try {

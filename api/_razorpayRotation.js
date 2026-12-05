@@ -58,8 +58,28 @@ export function getAccountCredentials(account = 'A') {
  * Atomically allocates the next 3:1 rotation slot (1,2,3 -> A, 4 -> B, ...).
  * Falls back to Account A if Account B credentials are not configured.
  */
+export async function isAccountBEnabled(dbA) {
+  if (!dbA) return false;
+  try {
+    const { data, error } = await dbA
+      .from('payment_rotation_counter')
+      .select('account_b_enabled')
+      .eq('id', 1)
+      .maybeSingle();
+    if (error || !data) return false;
+    return data.account_b_enabled === true;
+  } catch (_) {
+    return false;
+  }
+}
+
 export async function allocateRotationAccount(dbA) {
   if (!isAccountBConfigured()) {
+    return { account: 'A', rotationIndex: null };
+  }
+
+  const enabled = await isAccountBEnabled(dbA);
+  if (!enabled) {
     return { account: 'A', rotationIndex: null };
   }
 
