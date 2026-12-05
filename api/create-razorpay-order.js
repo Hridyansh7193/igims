@@ -6,6 +6,7 @@ import {
   getCleanRazorpayKeys,
   isPaymentsEnabled,
   resolveSupabaseServerKey,
+  verifyToken,
 } from './_security.js';
 import {
   getSupabaseAClient,
@@ -122,9 +123,87 @@ export default async function handler(req, res) {
     return res.status(403).json({ error: 'Payments are disabled on this deployment (PAYMENTS_ENABLED=false).' });
   }
 
-  // Duplicate BR guard: block creating a Razorpay order if user already holds a PAID Basic Registration
+  // Duplicate BR guard & server-side amount validation (before consuming any rotation slot)
   const noteType = String(safeNotes?.type || '').toLowerCase();
   const noteSource = String(safeNotes?.source || '').toLowerCase();
+  const dbA = getSupabaseAClient();
+
+  // Authorization check:
+  // - Booking Portal requests must present a valid x-portal-token
+  // - Authenticated Supabase requests (if Authorization header is sent) are verified
+  if (noteSource === 'booking_portal') {
+    const portalSecret =
+      process.env.BOOKING_PORTAL_JWT_SECRET ||
+      (process.env.BOOKING_PORTAL_PASSWORD ? `${process.env.BOOKING_PORTAL_PASSWORD}_portal_crx26` : null) ||
+      process.env.ADMIN_JWT_SECRET;
+    const portalToken = String(req.headers['x-portal-token'] || '').trim();
+    const decodedPortal = portalToken && portalSecret ? verifyToken(portalToken, portalSecret) : null;
+    if (!decodedPortal) {
+      return res.status(401).json({ error: 'Unauthorized: valid Booking Portal session required.' });
+    }
+  } else if (req.headers.authorization) {
+    const bearer = String(req.headers.authorization).replace(/^Bearer\s+/i, '').trim();
+    const anonKey = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
+    if (!bearer || !SUPABASE_URL || !anonKey) {
+      return res.status(401).json({ error: 'Unauthorized: invalid session.' });
+    }
+    const authClient = createClient(SUPABASE_URL, anonKey);
+    const { data: userData, error: authErr } = await authClient.auth.getUser(bearer);
+    if (authErr || !userData?.user) {
+      return res.status(401).json({ error: 'Session expired. Please sign in again.' });
+    }
+  }
+
+  if (noteType === 'basic_registration') {
+    const rawGroupSize = safeNotes?.group_size != null ? Number(safeNotes.group_size) : 1;
+    if (!Number.isInteger(rawGroupSize) || rawGroupSize < 1 || rawGroupSize > 50) {
+      return res.status(400).json({ error: 'Invalid group_size (must be an integer between 1 and 50).' });
+    }
+    const groupSize = rawGroupSize;
+    const freeMembers = Math.floor(groupSize / 10);
+    const payableMembers = Math.max(1, groupSize - freeMembers);
+    let expectedAmount = payableMembers * 2000;
+
+    const promoCode = String(safeNotes?.promo_code || '').trim().toUpperCase();
+    if (promoCode) {
+      if (!dbA) {
+        return res.status(500).json({ error: 'Cannot validate promo code: database unavailable.' });
+      }
+      const { data: promo, error: promoErr } = await dbA
+        .from('promo_codes')
+        .select('code, discount_percent, is_active, max_uses, current_uses, expires_at')
+        .eq('code', promoCode)
+        .eq('is_active', true)
+        .maybeSingle();
+
+      if (promoErr || !promo) {
+        return res.status(400).json({ error: `Invalid or inactive promo code: ${promoCode}` });
+      }
+      if (promo.expires_at && new Date(promo.expires_at).getTime() < Date.now()) {
+        return res.status(400).json({ error: `Promo code ${promoCode} has expired.` });
+      }
+      if (promo.max_uses != null && Number(promo.current_uses || 0) >= Number(promo.max_uses)) {
+        return res.status(400).json({ error: `Promo code ${promoCode} has reached its usage limit.` });
+      }
+      const pct = Math.max(0, Math.min(100, Number(promo.discount_percent) || 0));
+      const couponDiscount = Math.round((expectedAmount * pct) / 100);
+      expectedAmount = Math.max(0, expectedAmount - couponDiscount);
+    }
+
+    if (numAmount !== expectedAmount) {
+      return res.status(400).json({ error: `Invalid payment amount. Expected ₹${expectedAmount}.` });
+    }
+  } else if (noteType === 'accommodation') {
+    const numDays = Math.trunc(Number(safeNotes?.num_days) || 0);
+    if (numDays < 1 || numDays > 4) {
+      return res.status(400).json({ error: 'Invalid accommodation duration (must be 1 to 4 days).' });
+    }
+    const expectedAmount = numDays * 150;
+    if (numAmount !== expectedAmount) {
+      return res.status(400).json({ error: `Invalid accommodation amount. Expected ₹${expectedAmount}.` });
+    }
+  }
+
   if (noteType === 'basic_registration' && noteSource !== 'booking_portal') {
     const supabaseKey = resolveSupabaseServerKey();
     if (SUPABASE_URL && supabaseKey) {
@@ -146,7 +225,6 @@ export default async function handler(req, res) {
     }
   }
 
-  const dbA = getSupabaseAClient();
   let assignedAccount = 'A';
   let rotationIndex = null;
   try {

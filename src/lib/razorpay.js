@@ -88,6 +88,54 @@ export function openRazorpayHostedPage() {
  * @param {function} options.onDismiss - Callback on payment dismissal/cancel
  * @param {function} options.onFallbackPrompt - Called if key is not configured or popup needs fallback
  */
+const RAZORPAY_HOSTED_URL = 'https://api.razorpay.com/v1/checkout/embedded';
+
+export function submitHostedCheckoutForm({
+  keyId,
+  orderId,
+  amountPaise,
+  currency = 'INR',
+  name = "Cerebrexia '26 | IGIMS Patna",
+  description = '',
+  image = '',
+  prefill = {},
+  callbackUrl,
+  cancelUrl,
+}) {
+  if (typeof document === 'undefined') return;
+  const form = document.createElement('form');
+  form.method = 'POST';
+  form.action = RAZORPAY_HOSTED_URL;
+  form.style.display = 'none';
+
+  const fields = {
+    key_id: keyId,
+    order_id: orderId,
+    amount: String(amountPaise),
+    currency,
+    name,
+    description,
+    image: image || `${window.location.origin}/logo.jpg`,
+    'prefill[name]': prefill.name || '',
+    'prefill[email]': prefill.email || '',
+    'prefill[contact]': prefill.contact || '',
+    callback_url: callbackUrl || `${window.location.origin}/api/razorpay-callback`,
+    cancel_url: cancelUrl || `${window.location.origin}/?payment_status=cancelled`,
+  };
+
+  for (const [k, v] of Object.entries(fields)) {
+    if (v === undefined || v === null || v === '') continue;
+    const input = document.createElement('input');
+    input.type = 'hidden';
+    input.name = k;
+    input.value = String(v);
+    form.appendChild(input);
+  }
+
+  document.body.appendChild(form);
+  form.submit();
+}
+
 export async function openRazorpayCheckout({
   amount = 2000,
   description = "Basic Registration (BR)",
@@ -112,16 +160,30 @@ export async function openRazorpayCheckout({
     return;
   }
 
-  // Load SDK script
-  const isLoaded = await loadRazorpayScript();
-
   // Generate verified server-side Razorpay Order ID to prevent gateway rejection
   let orderId = null;
   let serverKeyId = null;
   try {
+    const reqHeaders = { 'Content-Type': 'application/json' };
+    if (notes?.source === 'booking_portal' && typeof window !== 'undefined') {
+      try {
+        const rawSess = sessionStorage.getItem('crx_booking_portal_session');
+        const parsedSess = rawSess ? JSON.parse(rawSess) : null;
+        if (parsedSess?.token) reqHeaders['x-portal-token'] = parsedSess.token;
+      } catch (_) {}
+    } else if (typeof window !== 'undefined') {
+      try {
+        const { supabase } = await import('./supabaseClient');
+        const { data: sessData } = await supabase.auth.getSession();
+        if (sessData?.session?.access_token) {
+          reqHeaders.Authorization = `Bearer ${sessData.session.access_token}`;
+        }
+      } catch (_) {}
+    }
+
     const orderRes = await fetch('/api/create-razorpay-order', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: reqHeaders,
       body: JSON.stringify({ amount, notes }),
     });
     const orderData = await orderRes.json().catch(() => ({}));
@@ -151,59 +213,22 @@ export async function openRazorpayCheckout({
     return;
   }
 
-  if (!activeKeyId) {
-    alert('Payment gateway key is not configured. Please contact festival administration.');
+  if (!activeKeyId || !orderId) {
+    alert('Payment gateway order could not be initialized. Please contact festival administration.');
     if (onDismiss) onDismiss();
     return;
   }
 
-  // If live key is present and script loaded, launch official Razorpay
-  if (isLoaded && activeKeyId && window.Razorpay) {
-    try {
-      const rzpOptions = {
-        key: activeKeyId,
-        amount: Math.round(amount * 100), // amount in paise
-        currency: 'INR',
-        name: "Cerebrexia '26 | IGIMS Patna",
-        description,
-        ...(orderId ? { order_id: orderId } : {}),
-        image: typeof window !== 'undefined' ? `${window.location.origin}/logo.jpg` : '/logo.jpg',
-        prefill: {
-          name: prefill.name || '',
-          email: prefill.email || '',
-          contact: prefill.contact || '',
-        },
-        notes: {
-          ...notes,
-        },
-        theme: {
-          color: '#C0392B',
-          backdrop_color: 'rgba(10, 5, 8, 0.92)',
-        },
-        modal: {
-          ondismiss: () => {
-            if (onDismiss) onDismiss();
-          },
-        },
-        handler: (response) => {
-          if (onSuccess) onSuccess(response);
-        },
-      };
-
-      const rzp = new window.Razorpay(rzpOptions);
-      rzp.on('payment.failed', function (resp) {
-        console.error('[Razorpay] Payment Failed:', resp.error);
-        alert(`Payment not completed: ${resp?.error?.description || 'Transaction cancelled or failed.'}`);
-      });
-      rzp.open();
-      return;
-    } catch (err) {
-      console.warn('[Razorpay] Exception opening Razorpay modal:', err);
-      alert('Could not launch payment gateway. Please check your connection and try again.');
-      return;
-    }
-  }
-
-  // Fallback if Razorpay SDK failed to initialize
-  alert('Could not initialize Razorpay checkout. Please refresh the page and try again.');
+  submitHostedCheckoutForm({
+    keyId: activeKeyId,
+    orderId,
+    amountPaise: Math.round(amount * 100),
+    currency: 'INR',
+    name: "Cerebrexia '26 | IGIMS Patna",
+    description,
+    image: typeof window !== 'undefined' ? `${window.location.origin}/logo.jpg` : '/logo.jpg',
+    prefill,
+    callbackUrl: typeof window !== 'undefined' ? `${window.location.origin}/api/razorpay-callback` : '/api/razorpay-callback',
+    cancelUrl: typeof window !== 'undefined' ? `${window.location.origin}/?payment_status=cancelled` : '/?payment_status=cancelled',
+  });
 }

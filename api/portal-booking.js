@@ -1124,10 +1124,11 @@ export default async function handler(req, res) {
         });
       }
 
-      const { data: upsertData, error: upsertErr } = await supabase
-        .from('payment_reconciliations')
-        .upsert(recordsToUpsert, { onConflict: 'razorpay_payment_id' })
-        .select();
+      // Database-level conditional upsert RPC that never overwrites active PROCESSING locks
+      const { data: syncedCount, error: upsertErr } = await supabase.rpc(
+        'sync_payment_reconciliations_safe',
+        { p_records: recordsToUpsert }
+      );
 
       if (upsertErr) {
         return res.status(500).json({ error: upsertErr.message });
@@ -1135,8 +1136,8 @@ export default async function handler(req, res) {
 
       return res.status(200).json({
         success: true,
-        message: `Successfully synced ${recordsToUpsert.length} payments covering ${tickets?.length || 0} tickets!`,
-        count: upsertData?.length || recordsToUpsert.length,
+        message: `Successfully synced ${syncedCount ?? recordsToUpsert.length} payments covering ${tickets?.length || 0} tickets!`,
+        count: syncedCount ?? recordsToUpsert.length,
       });
     } catch (err) {
       return res.status(500).json({ error: err.message });

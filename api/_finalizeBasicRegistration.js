@@ -468,48 +468,83 @@ export async function finalizeBasicRegistration(
     } catch (_) {}
   }
 
-  try {
-    await db.from('payment_reconciliations').upsert(
-      {
-        razorpay_payment_id: paymentId,
-        razorpay_order_id: orderId,
-        lead_name: fullName,
-        lead_email: cleanEmail,
-        lead_phone: rawPhone,
-        lead_college: collegeName,
-        ticket_count: savedTickets.length,
-        ticket_numbers: savedTickets.map((t) => t.ticket_number),
-        attendee_names: savedTickets.map((t) => t.attendee_name),
-        attendee_emails: savedTickets.map((t) => t.attendee_email),
-        amount_paid: amountPaidInr,
-        promo_code: promoCode,
-        payment_status: 'PAID',
-        source: 'SERVER_VERIFIED',
-        updated_at: nowIso,
-      },
-      { onConflict: 'razorpay_payment_id' }
-    );
-  } catch (recErr) {
-    console.warn('[finalizeBR] reconciliation upsert warning:', recErr.message);
+  const workerId = crypto.randomUUID();
+  let rpcAlreadyPaid = false;
+  let finalTickets = savedTickets;
+
+  const { data: rpcRes, error: rpcErr } = await db.rpc('finalize_br_atomic', {
+    p_payment_id: paymentId,
+    p_lock_owner: workerId,
+    p_reconciliation: {
+      razorpay_order_id: orderId,
+      lead_name: fullName,
+      lead_email: cleanEmail,
+      lead_phone: rawPhone,
+      lead_college: collegeName,
+      amount_paid: amountPaidInr,
+      promo_code: promoCode,
+      source: 'SERVER_VERIFIED',
+    },
+    p_tickets: savedTickets,
+  });
+
+  if (rpcErr) {
+    console.error('[finalizeBR] finalize_br_atomic RPC failed:', rpcErr.message);
+    throw new Error(`Atomic finalization failed for payment ${paymentId}: ${rpcErr.message}`);
   }
 
-  // 7. Dispatch QR pass email(s) directly via Gmail SMTP for newly created tickets
+  const rpcStatus = rpcRes?.status;
+  if (rpcStatus === 'LOCKED_BY_OTHER') {
+    throw new Error(`Payment ${paymentId} is currently being finalized by another worker. Please retry.`);
+  }
+  if (rpcStatus === 'ALREADY_PAID') {
+    rpcAlreadyPaid = true;
+    if (Array.isArray(rpcRes.tickets) && rpcRes.tickets.length > 0) {
+      finalTickets = rpcRes.tickets;
+    }
+  } else if (rpcStatus !== 'COMMITTED') {
+    throw new Error(`Unexpected finalize_br_atomic status for payment ${paymentId}: ${String(rpcStatus)}`);
+  }
+
+  // 7. Dispatch QR pass email(s) via email_outbox (fail-safe: never bypass outbox on RPC failure)
   let emailsSent = 0;
-  if (sendEmail && newlyCreated && savedTickets.length > 0) {
-    const results = await Promise.allSettled(
-      savedTickets
-        .filter((t) => t.attendee_email && t.attendee_email.includes('@'))
-        .map((t) => sendTicketEmailDirect(t, savedTickets.length, { transporter }))
-    );
-    emailsSent = results.filter((r) => r.status === 'fulfilled' && r.value?.success && !r.value?.suppressed).length;
+  if (sendEmail && finalTickets.length > 0) {
+    const { data: claimedJobs, error: claimErr } = await db.rpc('claim_email_outbox_jobs', {
+      p_payment_id: paymentId,
+      p_worker_id: workerId,
+    });
+
+    if (claimErr) {
+      console.error('[finalizeBR] claim_email_outbox_jobs RPC failed:', claimErr.message);
+    } else if (Array.isArray(claimedJobs) && claimedJobs.length > 0) {
+      const claimedTickets = new Set(claimedJobs.map((j) => String(j.ticket_number || '').trim()).filter(Boolean));
+      const ticketsToEmail = finalTickets.filter(
+        (t) => t.ticket_number && claimedTickets.has(String(t.ticket_number).trim())
+      );
+      const results = await Promise.allSettled(
+        ticketsToEmail.map(async (t) => {
+          const res = await sendTicketEmailDirect(t, finalTickets.length, { transporter });
+          if (res?.success && !res?.suppressed) {
+            await db
+              .from('email_outbox')
+              .update({ status: 'SENT', sent_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+              .eq('payment_id', paymentId)
+              .eq('ticket_number', t.ticket_number)
+              .eq('claimed_by', workerId);
+          }
+          return res;
+        })
+      );
+      emailsSent = results.filter((r) => r.status === 'fulfilled' && r.value?.success && !r.value?.suppressed).length;
+    }
   }
 
   return {
-    alreadyRecorded: false,
+    alreadyRecorded: rpcAlreadyPaid,
     userId,
     participantId: participant?.id || null,
     basicRegistrationId: savedBr?.id || null,
-    tickets: savedTickets,
+    tickets: finalTickets,
     emailsSent,
     email: cleanEmail,
     name: fullName,
