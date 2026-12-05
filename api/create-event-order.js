@@ -8,6 +8,13 @@ import {
   getCleanRazorpayKeys,
   isPaymentsEnabled,
 } from './_security.js';
+import {
+  getSupabaseAClient,
+  allocateRotationAccount,
+  getAccountCredentials,
+  recordOrderAccountMapping,
+  recordAccountBPayment,
+} from './_razorpayRotation.js';
 import { computeFee } from './_eventFees.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
@@ -43,7 +50,18 @@ export default async function handler(req, res) {
     return res.status(403).json({ error: 'Payments are disabled on this deployment (PAYMENTS_ENABLED=false).' });
   }
 
-  const { keyId, keySecret, error: keyError } = getCleanRazorpayKeys();
+  const dbA = getSupabaseAClient();
+  let assignedAccount = 'A';
+  let rotationIndex = null;
+  try {
+    const alloc = await allocateRotationAccount(dbA);
+    assignedAccount = alloc.account;
+    rotationIndex = alloc.rotationIndex;
+  } catch (allocErr) {
+    console.error('[create-event-order] Rotation allocation failed:', allocErr?.message);
+    return res.status(500).json({ error: 'Payment gateway rotation unavailable. Please try again.' });
+  }
+  const { keyId, keySecret, error: keyError } = getAccountCredentials(assignedAccount);
   if (keyError || !keyId || !keySecret) {
     return res.status(500).json({ error: keyError || 'Payment gateway is not configured on the server.' });
   }
@@ -102,6 +120,32 @@ export default async function handler(req, res) {
         error: data?.error?.description || 'Could not start the payment. Try again.',
       });
     }
+    const mapRes = await recordOrderAccountMapping(dbA, {
+      orderId: data.id,
+      account: assignedAccount,
+      rotationIndex,
+      orderType: 'event',
+      amountInr: fee.amount,
+      userId: user.id,
+      status: 'CREATED',
+    });
+    if (!mapRes.ok) {
+      console.error('[create-event-order] Failed to persist order mapping for', data.id, mapRes.error);
+      return res.status(500).json({ error: 'Failed to persist payment order mapping. Please try again.' });
+    }
+
+    if (assignedAccount === 'B') {
+      await recordAccountBPayment({
+        orderId: data.id,
+        userId: user.id,
+        orderType: 'event',
+        customerEmail: user.email || null,
+        amountInr: fee.amount,
+        paymentStatus: 'CREATED',
+        metadata: { slug: safeSlug, eventName, selection },
+      });
+    }
+
     // Remember the form answers server-side so the webhook can finish the
     // registration even if the user closes the tab right after paying.
     if (SERVICE_KEY) {

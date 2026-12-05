@@ -16,6 +16,7 @@ import {
 import { sendTicketEmailDirect } from './_ticketEmail.js';
 import { createGmailTransporter, getGmailConfig } from './_email.js';
 import { finalizeBasicRegistration, buildAuthUserEmailMap } from './_finalizeBasicRegistration.js';
+import { isAccountBConfigured, getAccountCredentials } from './_razorpayRotation.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
 const SUPABASE_KEY = resolveSupabaseServerKey();
@@ -823,7 +824,7 @@ export default async function handler(req, res) {
     try {
       const authHeader = `Basic ${Buffer.from(`${keyId}:${keySecret}`).toString('base64')}`;
 
-      // Fetch the latest `scanCount` (default 50) Razorpay payments & existing Supabase records in parallel
+      // Fetch the latest `scanCount` (default 50) Razorpay payments from Account A (and Account B if configured)
       const fetchRazorpayPayments = async () => {
         const r = await fetch(`https://api.razorpay.com/v1/payments?count=${scanCount}&skip=0`, {
           headers: { Authorization: authHeader },
@@ -833,7 +834,23 @@ export default async function handler(req, res) {
           throw new Error(`Razorpay API lookup failed (${r.status}): ${errText.slice(0, 200)}`);
         }
         const json = await r.json();
-        return Array.isArray(json?.items) ? json.items : [];
+        const itemsA = Array.isArray(json?.items) ? json.items : [];
+
+        if (!isAccountBConfigured()) return itemsA;
+
+        const credsB = getAccountCredentials('B');
+        if (!credsB.keyId || !credsB.keySecret) return itemsA;
+        const authHeaderB = `Basic ${Buffer.from(`${credsB.keyId}:${credsB.keySecret}`).toString('base64')}`;
+        const rB = await fetch(`https://api.razorpay.com/v1/payments?count=${scanCount}&skip=0`, {
+          headers: { Authorization: authHeaderB },
+        });
+        if (!rB.ok) {
+          console.warn('[portal-booking] Account B Razorpay lookup failed:', rB.status);
+          return itemsA;
+        }
+        const jsonB = await rB.json();
+        const itemsB = Array.isArray(jsonB?.items) ? jsonB.items : [];
+        return [...itemsA, ...itemsB];
       };
 
       const [payments, recRes, tktRes, partRes, brRes, evtRes, accRes] = await Promise.all([

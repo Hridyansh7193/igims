@@ -7,6 +7,13 @@ import {
   isPaymentsEnabled,
   resolveSupabaseServerKey,
 } from './_security.js';
+import {
+  getSupabaseAClient,
+  allocateRotationAccount,
+  getAccountCredentials,
+  recordOrderAccountMapping,
+  recordAccountBPayment,
+} from './_razorpayRotation.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
 
@@ -139,7 +146,18 @@ export default async function handler(req, res) {
     }
   }
 
-  const { keyId, keySecret, error: keyError } = getCleanRazorpayKeys();
+  const dbA = getSupabaseAClient();
+  let assignedAccount = 'A';
+  let rotationIndex = null;
+  try {
+    const alloc = await allocateRotationAccount(dbA);
+    assignedAccount = alloc.account;
+    rotationIndex = alloc.rotationIndex;
+  } catch (allocErr) {
+    console.error('[create-razorpay-order] Rotation allocation failed:', allocErr?.message);
+    return res.status(500).json({ error: 'Payment gateway rotation unavailable. Please try again.' });
+  }
+  const { keyId, keySecret, error: keyError } = getAccountCredentials(assignedAccount);
   if (keyError || !keyId || !keySecret) {
     return res.status(500).json({ error: keyError || 'Razorpay payment gateway is not configured on the server.' });
   }
@@ -170,6 +188,34 @@ export default async function handler(req, res) {
           rzpRes.status === 401
             ? 'Payment gateway authentication failed: RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Vercel do not match or were revoked.'
             : `Failed to create payment order: ${rzpMsg}`,
+      });
+    }
+
+    const mapRes = await recordOrderAccountMapping(dbA, {
+      orderId: data.id,
+      account: assignedAccount,
+      rotationIndex,
+      orderType: noteType || 'general',
+      amountInr: numAmount,
+      userId: safeNotes?.user_id || null,
+      status: 'CREATED',
+    });
+    if (!mapRes.ok) {
+      console.error('[create-razorpay-order] Failed to persist order mapping for', data.id, mapRes.error);
+      return res.status(500).json({ error: 'Failed to persist payment order mapping. Please try again.' });
+    }
+
+    if (assignedAccount === 'B') {
+      await recordAccountBPayment({
+        orderId: data.id,
+        userId: safeNotes?.user_id || null,
+        orderType: noteType || 'general',
+        customerName: safeNotes?.name || null,
+        customerEmail: safeNotes?.email || null,
+        customerPhone: safeNotes?.phone || null,
+        amountInr: numAmount,
+        paymentStatus: 'CREATED',
+        metadata: safeNotes || {},
       });
     }
 

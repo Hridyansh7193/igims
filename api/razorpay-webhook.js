@@ -9,6 +9,13 @@ import {
 } from './_security.js';
 import { finalizeEventPayment } from './_finalizeEventPayment.js';
 import { finalizeBasicRegistration } from './_finalizeBasicRegistration.js';
+import {
+  verifyWebhookSignatureAnyAccount,
+  getAccountCredentials,
+  resolveOrderAccount,
+  updateOrderAccountStatus,
+  recordAccountBPayment,
+} from './_razorpayRotation.js';
 
 // Razorpay signs the RAW body, so Vercel's body parser must be off.
 export const config = { api: { bodyParser: false } };
@@ -41,22 +48,26 @@ export default async function handler(req, res) {
 
   assertSafeDatabaseMutation(SUPABASE_URL);
 
-  const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || process.env.WEBHOOK_SECRET;
-  const { keyId, keySecret, error: keyError } = getCleanRazorpayKeys();
   const serviceKey =
     getCleanServiceRoleKey(process.env.SUPABASE_SERVICE_ROLE_KEY) ||
     getCleanServiceRoleKey(process.env.SUPABASE_SERVICE_KEY) ||
     getCleanServiceRoleKey(process.env.SERVICE_ROLE_KEY);
 
-  if (keyError || !webhookSecret || !keyId || !keySecret || !serviceKey || !SUPABASE_URL) {
-    console.error('[razorpay-webhook] missing or isolated environment variables', keyError || '');
-    return res.status(500).json({ error: keyError || 'Webhook service is not configured' });
+  if (!serviceKey || !SUPABASE_URL) {
+    console.error('[razorpay-webhook] missing Supabase environment variables');
+    return res.status(500).json({ error: 'Webhook service is not configured' });
   }
 
   const raw = await readRaw(req);
   const signature = String(req.headers['x-razorpay-signature'] || '');
-  const expected = crypto.createHmac('sha256', webhookSecret).update(raw).digest('hex');
-  if (!timingSafeMatch(expected, signature)) return res.status(400).json({ error: 'Bad signature' });
+  const { valid: sigValid, account: webhookAccount } = verifyWebhookSignatureAnyAccount(raw, signature);
+  if (!sigValid) return res.status(400).json({ error: 'Bad signature' });
+
+  const { keyId, keySecret, error: keyError } = getAccountCredentials(webhookAccount);
+  if (keyError || !keyId || !keySecret) {
+    console.error('[razorpay-webhook] missing Razorpay credentials for account', webhookAccount, keyError || '');
+    return res.status(500).json({ error: keyError || 'Webhook Razorpay credentials not configured' });
+  }
 
   let evt;
   try { evt = JSON.parse(raw.toString('utf8')); } catch { return res.status(400).json({ error: 'Bad JSON' }); }
@@ -74,6 +85,14 @@ export default async function handler(req, res) {
 
   const authHeader = `Basic ${Buffer.from(`${keyId}:${keySecret}`).toString('base64')}`;
   const db = createClient(SUPABASE_URL, serviceKey);
+
+  if (orderId) {
+    const mappedAccount = await resolveOrderAccount(db, orderId);
+    if (mappedAccount !== webhookAccount) {
+      console.warn(`[razorpay-webhook] account mismatch for ${orderId}: mapped=${mappedAccount}, webhook=${webhookAccount}`);
+      return res.status(400).json({ error: 'Order account mismatch' });
+    }
+  }
 
   try {
     // Re-fetch authoritative payment & order directly from Razorpay API
@@ -104,6 +123,19 @@ export default async function handler(req, res) {
       if (!order || order.status !== 'paid' || order.amount_paid !== order.amount) {
         return res.status(200).json({ ignored: true });
       }
+      await updateOrderAccountStatus(db, orderId, 'PAID');
+      if (webhookAccount === 'B') {
+        await recordAccountBPayment({
+          orderId,
+          paymentId,
+          userId: order?.notes?.user_id || null,
+          orderType: 'event',
+          customerEmail: payment?.email || null,
+          amountInr: Math.round((Number(order.amount) || 0) / 100),
+          paymentStatus: 'PAID',
+          metadata: { verified_via: 'webhook', event: evt.event },
+        });
+      }
       await finalizeEventPayment(db, order, paymentId);
       return res.status(200).json({ ok: true, mode: 'event' });
     }
@@ -121,6 +153,23 @@ export default async function handler(req, res) {
     // 3. Basic Registration (explicit type='basic_registration' OR payment links / fallback BR orders)
     if (payment?.status !== 'captured' && order?.status !== 'paid') {
       return res.status(200).json({ ignored: true, reason: 'payment not captured' });
+    }
+
+    if (orderId) {
+      await updateOrderAccountStatus(db, orderId, 'PAID');
+    }
+    if (webhookAccount === 'B' && orderId) {
+      await recordAccountBPayment({
+        orderId,
+        paymentId,
+        userId: order?.notes?.user_id || payment?.notes?.user_id || null,
+        orderType: 'basic_registration',
+        customerEmail: payment?.email || order?.notes?.email || null,
+        customerPhone: payment?.contact || null,
+        amountInr: Math.round((Number(payment?.amount || order?.amount) || 0) / 100),
+        paymentStatus: 'PAID',
+        metadata: { verified_via: 'webhook', event: evt.event },
+      });
     }
 
     const brResult = await finalizeBasicRegistration(db, {

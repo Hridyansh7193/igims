@@ -12,6 +12,13 @@ import {
   isPaymentsEnabled,
   assertSafeDatabaseMutation,
 } from './_security.js';
+import {
+  resolveOrderAccount,
+  getAccountCredentials,
+  isAccountBConfigured,
+  updateOrderAccountStatus,
+  recordAccountBPayment,
+} from './_razorpayRotation.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
 const SUPABASE_ANON =
@@ -59,16 +66,17 @@ export default async function handler(req, res) {
 
   assertSafeDatabaseMutation(SUPABASE_URL);
 
-  const { keyId, keySecret, error: keyError } = getCleanRazorpayKeys();
-  if (keyError || !keyId || !keySecret) {
-    return res.status(500).json({ error: keyError || 'Payment gateway credentials not configured on the server.' });
-  }
-
   const db = SERVICE_KEY
     ? createClient(SUPABASE_URL, SERVICE_KEY)
     : createClient(SUPABASE_URL, SUPABASE_ANON, {
         global: { headers: { Authorization: `Bearer ${token}` } },
       });
+
+  const assignedAccount = await resolveOrderAccount(db, req.body?.razorpay_order_id);
+  const { keyId, keySecret, error: keyError } = getAccountCredentials(assignedAccount);
+  if (keyError || !keyId || !keySecret) {
+    return res.status(500).json({ error: keyError || 'Payment gateway credentials not configured on the server.' });
+  }
 
   const authHeader = `Basic ${Buffer.from(`${keyId}:${keySecret}`).toString('base64')}`;
 
@@ -80,12 +88,27 @@ export default async function handler(req, res) {
     }
 
     let payment = null;
+    let resolvedAccount = assignedAccount;
+    let activeAuthHeader = authHeader;
     try {
       const r = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`, {
-        headers: { Authorization: authHeader },
+        headers: { Authorization: activeAuthHeader },
       });
       if (r.ok) {
         payment = await r.json();
+      } else if (isAccountBConfigured() && assignedAccount !== 'B') {
+        const credsB = getAccountCredentials('B');
+        if (credsB.keyId && credsB.keySecret) {
+          const authB = `Basic ${Buffer.from(`${credsB.keyId}:${credsB.keySecret}`).toString('base64')}`;
+          const rB = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`, {
+            headers: { Authorization: authB },
+          });
+          if (rB.ok) {
+            payment = await rB.json();
+            resolvedAccount = 'B';
+            activeAuthHeader = authB;
+          }
+        }
       }
     } catch (err) {
       console.error('[verify-br-payment-id] Razorpay lookup failed:', err);
@@ -106,7 +129,7 @@ export default async function handler(req, res) {
     if (payment.order_id) {
       try {
         const ro = await fetch(`https://api.razorpay.com/v1/orders/${encodeURIComponent(payment.order_id)}`, {
-          headers: { Authorization: authHeader },
+          headers: { Authorization: activeAuthHeader },
         });
         if (ro.ok) order = await ro.json();
       } catch (_) {}
@@ -156,6 +179,23 @@ export default async function handler(req, res) {
           error: 'The email/phone on this Razorpay payment does not match your account. Please contact the Booking Desk with your payment receipt.',
         });
       }
+    }
+
+    if (resolvedAccount === 'B') {
+      if (payment.order_id) {
+        await updateOrderAccountStatus(db, payment.order_id, 'PAID');
+      }
+      await recordAccountBPayment({
+        orderId: payment.order_id || payment.id,
+        paymentId: payment.id,
+        userId: user.id,
+        orderType: 'basic_registration',
+        customerEmail: payment.email || user.email || null,
+        customerPhone: payment.contact || null,
+        amountInr: Math.round(Number(payment.amount || 0) / 100),
+        paymentStatus: 'PAID',
+        metadata: { verified_via: 'verify-br-payment-id' },
+      });
     }
 
     const result = await finalizeBasicRegistration(db, {
@@ -216,6 +256,21 @@ export default async function handler(req, res) {
   }
   if (order.notes?.user_id && order.notes.user_id !== user.id) {
     return res.status(403).json({ verified: false, error: 'This payment belongs to a different account.' });
+  }
+
+  // 3. Only after authoritative Razorpay order verification, update mapping & Account B DB
+  await updateOrderAccountStatus(db, razorpay_order_id, 'PAID');
+  if (assignedAccount === 'B') {
+    await recordAccountBPayment({
+      orderId: razorpay_order_id,
+      paymentId: razorpay_payment_id,
+      userId: user.id,
+      orderType: mode === 'basic_registration' ? 'basic_registration' : 'event',
+      customerEmail: user.email || null,
+      amountInr: Math.round((Number(order.amount) || 0) / 100),
+      paymentStatus: 'PAID',
+      metadata: { mode: mode || 'event', verified_via: 'checkout' },
+    });
   }
 
   // ── Branch B1: Basic Registration ──
