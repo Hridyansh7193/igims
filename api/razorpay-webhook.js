@@ -72,7 +72,7 @@ export default async function handler(req, res) {
   let evt;
   try { evt = JSON.parse(raw.toString('utf8')); } catch { return res.status(400).json({ error: 'Bad JSON' }); }
 
-  if (evt.event !== 'payment.captured' && evt.event !== 'order.paid') {
+  if (evt.event !== 'payment.captured' && evt.event !== 'order.paid' && evt.event !== 'payment.failed') {
     return res.status(200).json({ ignored: true });
   }
 
@@ -86,13 +86,37 @@ export default async function handler(req, res) {
   const authHeader = `Basic ${Buffer.from(`${keyId}:${keySecret}`).toString('base64')}`;
   const db = createClient(SUPABASE_URL, serviceKey);
 
-  if (orderId) {
-    const mappedAccount = await resolveOrderAccount(db, orderId);
-    if (mappedAccount !== webhookAccount) {
-      console.warn(`[razorpay-webhook] account mismatch for ${orderId}: mapped=${mappedAccount}, webhook=${webhookAccount}`);
-      return res.status(400).json({ error: 'Order account mismatch' });
+    if (orderId) {
+      const mappedAccount = await resolveOrderAccount(db, orderId);
+      if (mappedAccount !== webhookAccount) {
+        console.warn(`[razorpay-webhook] account mismatch for ${orderId}: mapped=${mappedAccount}, webhook=${webhookAccount}`);
+        return res.status(400).json({ error: 'Order account mismatch' });
+      }
     }
-  }
+
+    if (evt.event === 'payment.failed') {
+      if (orderId) {
+        await db
+          .from('razorpay_order_accounts')
+          .update({ status: 'FAILED', updated_at: new Date().toISOString() })
+          .eq('razorpay_order_id', orderId)
+          .neq('status', 'PAID');
+
+        if (webhookAccount === 'B') {
+          await recordAccountBPayment({
+            orderId,
+            paymentId,
+            userId: paymentEntity?.notes?.user_id || null,
+            orderType: String(paymentEntity?.notes?.type || 'general').toLowerCase(),
+            customerEmail: paymentEntity?.email || null,
+            amountInr: Math.round((Number(paymentEntity?.amount) || 0) / 100),
+            paymentStatus: 'FAILED',
+            metadata: { verified_via: 'webhook', event: 'payment.failed' },
+          });
+        }
+      }
+      return res.status(200).json({ ok: true, mode: 'payment_failed_recorded' });
+    }
 
   try {
     // Re-fetch authoritative payment & order directly from Razorpay API

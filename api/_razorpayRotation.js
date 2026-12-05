@@ -179,6 +179,32 @@ export async function recordAccountBPayment({
   if (!dbB || !orderId) return { stored: false, reason: 'Supabase B not configured' };
 
   try {
+    if (paymentStatus === 'FAILED') {
+      const { data: updated } = await dbB
+        .from('account_b_payments')
+        .update({
+          razorpay_payment_id: paymentId || null,
+          payment_status: 'FAILED',
+          metadata,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('razorpay_order_id', orderId)
+        .neq('payment_status', 'PAID')
+        .select('id')
+        .maybeSingle();
+
+      if (updated) return { stored: true };
+
+      const { data: existing } = await dbB
+        .from('account_b_payments')
+        .select('payment_status')
+        .eq('razorpay_order_id', orderId)
+        .maybeSingle();
+      if (existing?.payment_status === 'PAID') {
+        return { stored: true, skippedOverwrite: true };
+      }
+    }
+
     const { error } = await dbB.from('account_b_payments').upsert({
       razorpay_order_id: orderId,
       razorpay_payment_id: paymentId || null,
