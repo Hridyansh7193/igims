@@ -18,9 +18,15 @@ export function getSupabaseAClient() {
 }
 
 export function getSupabaseBClient() {
-  const urlB = String(process.env.SUPABASE_B_URL || '').trim();
+  const rawUrlB = String(process.env.SUPABASE_B_URL || '').trim();
   const keyB = getCleanServiceRoleKey(process.env.SUPABASE_B_SERVICE_ROLE_KEY);
-  if (!urlB || !keyB) return null;
+  if (!rawUrlB || !keyB) return null;
+  let urlB = rawUrlB;
+  try {
+    urlB = new URL(rawUrlB).origin;
+  } catch {
+    return null;
+  }
   return createClient(urlB, keyB);
 }
 
@@ -340,4 +346,20 @@ export async function createAccountBPaymentLink({
     amount: data.amount,
     currency: data.currency,
   };
+}
+
+export async function cancelAccountBPaymentLink(paymentLinkId) {
+  if (!paymentLinkId) return { cancelled: false };
+  const creds = getAccountCredentials('B');
+  if (creds.account !== 'B') return { cancelled: false };
+  try {
+    const authHeader = `Basic ${Buffer.from(`${creds.keyId}:${creds.keySecret}`).toString('base64')}`;
+    const res = await fetch(`https://api.razorpay.com/v1/payment_links/${encodeURIComponent(paymentLinkId)}/cancel`, {
+      method: 'POST',
+      headers: { Authorization: authHeader },
+    });
+    return { cancelled: res.ok };
+  } catch {
+    return { cancelled: false };
+  }
 }

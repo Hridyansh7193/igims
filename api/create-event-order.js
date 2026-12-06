@@ -15,6 +15,7 @@ import {
   recordOrderAccountMapping,
   recordAccountBPayment,
   createAccountBPaymentLink,
+  cancelAccountBPaymentLink,
 } from './_razorpayRotation.js';
 import { computeFee } from './_eventFees.js';
 
@@ -146,6 +147,27 @@ export default async function handler(req, res) {
           reference_id: link.reference_id,
         },
       });
+
+      if (!SERVICE_KEY) {
+        await cancelAccountBPaymentLink(link.payment_link_id);
+        return res.status(500).json({ error: 'Server configuration error: cannot persist pending event registration.' });
+      }
+      const pending = form && typeof form === 'object' && JSON.stringify(form).length < 60000 ? form : null;
+      const { error: insErr } = await createClient(SUPABASE_URL, SERVICE_KEY).from('event_payments').insert({
+        user_id: user.id,
+        event_name: String(eventName || '').slice(0, 100) || null,
+        form_slug: safeSlug,
+        selection: JSON.stringify(selection || {}).slice(0, 200),
+        amount_inr: fee.amount,
+        razorpay_order_id: link.payment_link_id,
+        status: 'CREATED',
+        payload: pending,
+      });
+      if (insErr) {
+        console.error('[create-event-order] Account B pending row failed:', insErr);
+        await cancelAccountBPaymentLink(link.payment_link_id);
+        return res.status(500).json({ error: 'Failed to persist pending event registration.' });
+      }
 
       return res.status(200).json({
         payment_link_url: link.short_url,
