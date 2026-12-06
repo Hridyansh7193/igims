@@ -205,68 +205,7 @@ export default async function handler(req, res) {
   if (noteType === 'basic_registration' && noteSource !== 'booking_portal') {
     const supabaseKey = resolveSupabaseServerKey();
     if (SUPABASE_URL && supabaseKey) {
-      if (assignedAccount === 'B') {
-    try {
-      const appUrl = (process.env.APP_URL || '').replace(/\/$/, '');
-      const callbackUrl = appUrl ? `${appUrl}/api/razorpay-callback` : undefined;
-      const link = await createAccountBPaymentLink({
-        amountInr: numAmount,
-        description: safeNotes?.type === 'accommodation' ? "Cerebrexia '26 Accommodation" : "Cerebrexia '26 Basic Registration",
-        referenceId: safeReceipt,
-        customer: {
-          name: safeNotes?.name || '',
-          email: safeNotes?.email || '',
-          contact: safeNotes?.phone || '',
-        },
-        notes: safeNotes || {},
-        callbackUrl,
-      });
-
-      const mapRes = await recordOrderAccountMapping(dbA, {
-        orderId: link.payment_link_id,
-        account: 'B',
-        rotationIndex,
-        orderType: noteType || 'general',
-        amountInr: numAmount,
-        userId: safeNotes?.user_id || null,
-        status: 'CREATED',
-      });
-      if (!mapRes.ok) {
-        return res.status(500).json({ error: 'Failed to persist Payment Link mapping.' });
-      }
-
-      await recordAccountBPayment({
-        orderId: link.payment_link_id,
-        userId: safeNotes?.user_id || null,
-        orderType: noteType || 'general',
-        customerName: safeNotes?.name || null,
-        customerEmail: safeNotes?.email || null,
-        customerPhone: safeNotes?.phone || null,
-        amountInr: numAmount,
-        paymentStatus: 'CREATED',
-        metadata: {
-          ...(safeNotes || {}),
-          payment_link_id: link.payment_link_id,
-          short_url: link.short_url,
-          reference_id: link.reference_id,
-        },
-      });
-
-      return res.status(200).json({
-        payment_link_url: link.short_url,
-        payment_link_id: link.payment_link_id,
-        reference_id: link.reference_id,
-        amount: link.amount,
-        currency: link.currency,
-        account: 'B',
-      });
-    } catch (linkErr) {
-      console.error('[create-razorpay-order] Account B Payment Link error:', linkErr?.message);
-      return res.status(502).json({ error: linkErr?.message || 'Could not create Account B Payment Link.' });
-    }
-  }
-
-  try {
+      try {
         const db = createClient(SUPABASE_URL, supabaseKey);
         const dup = await hasExistingPaidBR(db, {
           userId: safeNotes?.user_id,
@@ -286,67 +225,6 @@ export default async function handler(req, res) {
 
   let assignedAccount = 'A';
   let rotationIndex = null;
-  if (assignedAccount === 'B') {
-    try {
-      const appUrl = (process.env.APP_URL || '').replace(/\/$/, '');
-      const callbackUrl = appUrl ? `${appUrl}/api/razorpay-callback` : undefined;
-      const link = await createAccountBPaymentLink({
-        amountInr: numAmount,
-        description: safeNotes?.type === 'accommodation' ? "Cerebrexia '26 Accommodation" : "Cerebrexia '26 Basic Registration",
-        referenceId: safeReceipt,
-        customer: {
-          name: safeNotes?.name || '',
-          email: safeNotes?.email || '',
-          contact: safeNotes?.phone || '',
-        },
-        notes: safeNotes || {},
-        callbackUrl,
-      });
-
-      const mapRes = await recordOrderAccountMapping(dbA, {
-        orderId: link.payment_link_id,
-        account: 'B',
-        rotationIndex,
-        orderType: noteType || 'general',
-        amountInr: numAmount,
-        userId: safeNotes?.user_id || null,
-        status: 'CREATED',
-      });
-      if (!mapRes.ok) {
-        return res.status(500).json({ error: 'Failed to persist Payment Link mapping.' });
-      }
-
-      await recordAccountBPayment({
-        orderId: link.payment_link_id,
-        userId: safeNotes?.user_id || null,
-        orderType: noteType || 'general',
-        customerName: safeNotes?.name || null,
-        customerEmail: safeNotes?.email || null,
-        customerPhone: safeNotes?.phone || null,
-        amountInr: numAmount,
-        paymentStatus: 'CREATED',
-        metadata: {
-          ...(safeNotes || {}),
-          payment_link_id: link.payment_link_id,
-          short_url: link.short_url,
-          reference_id: link.reference_id,
-        },
-      });
-
-      return res.status(200).json({
-        payment_link_url: link.short_url,
-        payment_link_id: link.payment_link_id,
-        reference_id: link.reference_id,
-        amount: link.amount,
-        currency: link.currency,
-        account: 'B',
-      });
-    } catch (linkErr) {
-      console.error('[create-razorpay-order] Account B Payment Link error:', linkErr?.message);
-      return res.status(502).json({ error: linkErr?.message || 'Could not create Account B Payment Link.' });
-    }
-  }
-
   try {
     const alloc = await allocateRotationAccount(dbA);
     assignedAccount = alloc.account;

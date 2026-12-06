@@ -54,64 +54,6 @@ export default async function handler(req, res) {
   const dbA = getSupabaseAClient();
   let assignedAccount = 'A';
   let rotationIndex = null;
-  if (assignedAccount === 'B') {
-    try {
-      const appUrl = (process.env.APP_URL || '').replace(/\/$/, '');
-      const callbackUrl = appUrl ? `${appUrl}/api/razorpay-callback` : undefined;
-      const link = await createAccountBPaymentLink({
-        amountInr: fee.amount,
-        description: toAscii(eventName, 80) || "Cerebrexia '26 Event",
-        referenceId: orderPayload.receipt,
-        customer: { email: user.email || '' },
-        notes: orderPayload.notes,
-        callbackUrl,
-      });
-
-      const mapRes = await recordOrderAccountMapping(dbA, {
-        orderId: link.payment_link_id,
-        account: 'B',
-        rotationIndex,
-        orderType: 'event',
-        amountInr: fee.amount,
-        userId: user.id,
-        status: 'CREATED',
-      });
-      if (!mapRes.ok) {
-        return res.status(500).json({ error: 'Failed to persist Payment Link mapping.' });
-      }
-
-      await recordAccountBPayment({
-        orderId: link.payment_link_id,
-        userId: user.id,
-        orderType: 'event',
-        customerEmail: user.email || null,
-        amountInr: fee.amount,
-        paymentStatus: 'CREATED',
-        metadata: {
-          slug: safeSlug,
-          eventName,
-          selection,
-          payment_link_id: link.payment_link_id,
-          short_url: link.short_url,
-          reference_id: link.reference_id,
-        },
-      });
-
-      return res.status(200).json({
-        payment_link_url: link.short_url,
-        payment_link_id: link.payment_link_id,
-        reference_id: link.reference_id,
-        amount: link.amount,
-        currency: link.currency,
-        label: fee.label,
-        account: 'B',
-      });
-    } catch (linkErr) {
-      console.error('[create-event-order] Account B Payment Link error:', linkErr?.message);
-      return res.status(502).json({ error: linkErr?.message || 'Could not create Account B Payment Link.' });
-    }
-  }
-
   try {
     const alloc = await allocateRotationAccount(dbA);
     assignedAccount = alloc.account;
