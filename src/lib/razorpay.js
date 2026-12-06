@@ -188,6 +188,12 @@ export async function openRazorpayCheckout({
     });
     const orderData = await orderRes.json().catch(() => ({}));
     if (orderRes.ok) {
+      if (orderData.payment_link_url) {
+        if (typeof window !== 'undefined') {
+          window.location.assign(orderData.payment_link_url);
+        }
+        return;
+      }
       orderId = orderData.order_id;
       serverKeyId = orderData.key_id || null;
     } else {

@@ -23,6 +23,13 @@ export async function payForEvent({ slug, eventName, selection, form, prefill = 
   const order = await orderRes.json().catch(() => ({}));
   if (!orderRes.ok) throw new Error(order.error || 'Could not start the payment.');
 
+  if (order.payment_link_url) {
+    if (typeof window !== 'undefined') {
+      window.location.assign(order.payment_link_url);
+    }
+    return new Promise(() => {});
+  }
+
   const loaded = await loadRazorpayScript();
   if (!loaded || !window.Razorpay) throw new Error('Could not load the payment gateway. Check your internet and try again.');
 

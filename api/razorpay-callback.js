@@ -18,8 +18,8 @@ import { finalizeBasicRegistration } from './_finalizeBasicRegistration.js';
 const SUPABASE_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
 
 export default async function handler(req, res) {
-  if (req.method !== 'POST') {
-    res.setHeader('Allow', 'POST');
+  if (req.method !== 'POST' && req.method !== 'GET') {
+    res.setHeader('Allow', 'GET, POST');
     return res.status(405).json({ error: 'Method Not Allowed' });
   }
 
@@ -32,6 +32,98 @@ export default async function handler(req, res) {
 
   if (!isPaymentsEnabled()) {
     return redirectWith('/?payment_status=disabled');
+  }
+
+  // Payment Links callback (GET)
+  if (req.method === 'GET') {
+    const q = req.query || {};
+    const linkId = String(q.razorpay_payment_link_id || '').trim();
+    const refId = String(q.razorpay_payment_link_reference_id || '').trim();
+    const linkStatus = String(q.razorpay_payment_link_status || '').trim();
+    const paymentId = String(q.razorpay_payment_id || '').trim();
+    const sig = String(q.razorpay_signature || '').trim();
+
+    if (!linkId || !refId || !linkStatus || !paymentId || !sig || linkStatus !== 'paid') {
+      return redirectWith('/?payment_status=cancelled');
+    }
+
+    assertSafeDatabaseMutation(SUPABASE_URL);
+    const serviceKey =
+      getCleanServiceRoleKey(process.env.SUPABASE_SERVICE_ROLE_KEY) ||
+      getCleanServiceRoleKey(process.env.SUPABASE_SERVICE_KEY) ||
+      getCleanServiceRoleKey(process.env.SERVICE_ROLE_KEY);
+    if (!SUPABASE_URL || !serviceKey) return redirectWith('/?payment_status=error');
+
+    const db = createClient(SUPABASE_URL, serviceKey);
+    const { keyId, keySecret, error: keyError } = getAccountCredentials('B');
+    if (keyError || !keyId || !keySecret) return redirectWith('/?payment_status=error');
+
+    const expected = crypto
+      .createHmac('sha256', keySecret)
+      .update(`${linkId}|${refId}|${linkStatus}|${paymentId}`)
+      .digest('hex');
+    if (!timingSafeMatch(expected, sig)) {
+      return redirectWith('/?payment_status=invalid_signature');
+    }
+
+    const authHeader = `Basic ${Buffer.from(`${keyId}:${keySecret}`).toString('base64')}`;
+    try {
+      const [linkRes, payRes] = await Promise.all([
+        fetch(`https://api.razorpay.com/v1/payment_links/${encodeURIComponent(linkId)}`, { headers: { Authorization: authHeader } }),
+        fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`, { headers: { Authorization: authHeader } }),
+      ]);
+      if (!linkRes.ok || !payRes.ok) return redirectWith('/?payment_status=verification_failed');
+      const link = await linkRes.json();
+      const payment = await payRes.json();
+
+      if (
+        link.status !== 'paid' ||
+        link.currency !== 'INR' ||
+        payment.currency !== 'INR' ||
+        payment.status !== 'captured' ||
+        payment.amount !== link.amount ||
+        link.amount_paid !== link.amount
+      ) {
+        return redirectWith('/?payment_status=not_captured');
+      }
+
+      const { data: mappedOrder } = await db
+        .from('razorpay_order_accounts')
+        .select('amount_inr')
+        .eq('razorpay_order_id', linkId)
+        .maybeSingle();
+      if (mappedOrder?.amount_inr != null && Math.round(Number(link.amount) / 100) !== Math.round(Number(mappedOrder.amount_inr))) {
+        return redirectWith('/?payment_status=amount_mismatch');
+      }
+
+      await updateOrderAccountStatus(db, linkId, 'PAID');
+      await recordAccountBPayment({
+        orderId: linkId,
+        paymentId,
+        userId: link?.notes?.user_id || null,
+        orderType: String(link?.notes?.type || 'general').toLowerCase(),
+        customerEmail: payment?.email || link?.customer?.email || link?.notes?.email || null,
+        customerPhone: payment?.contact || link?.customer?.contact || null,
+        amountInr: Math.round(Number(link.amount) / 100),
+        paymentStatus: 'PAID',
+        metadata: { verified_via: 'payment_link_callback', reference_id: refId },
+      });
+
+      const orderLike = { id: linkId, amount: link.amount, amount_paid: link.amount_paid, status: 'paid', notes: link.notes || {} };
+      const orderType = String(link?.notes?.type || '').toLowerCase();
+      if (orderType === 'event') {
+        await finalizeEventPayment(db, orderLike, paymentId);
+        return redirectWith(`/events?payment_status=success&order_id=${encodeURIComponent(linkId)}`);
+      }
+      if (orderType === 'accommodation') {
+        return redirectWith(`/accommodation?payment_status=success&order_id=${encodeURIComponent(linkId)}`);
+      }
+      await finalizeBasicRegistration(db, { payment, order: orderLike, sendEmail: true });
+      return redirectWith(`/dashboard?payment_status=success&order_id=${encodeURIComponent(linkId)}`);
+    } catch (err) {
+      console.error('[razorpay-callback] Payment Link error:', err);
+      return redirectWith('/?payment_status=error');
+    }
   }
 
   const body = req.body || {};

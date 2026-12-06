@@ -276,3 +276,68 @@ export function verifyWebhookSignatureAnyAccount(rawBody, signature) {
 
   return { valid: false, account: null };
 }
+
+/**
+ * Creates a Razorpay Payment Link on Account B (POST /v1/payment_links).
+ */
+export async function createAccountBPaymentLink({
+  amountInr,
+  description = "Cerebrexia '26 Payment",
+  referenceId,
+  customer = {},
+  notes = {},
+  callbackUrl,
+}) {
+  const { keyId, keySecret, error } = getAccountCredentials('B');
+  if (error || !keyId || !keySecret) {
+    throw new Error(error || 'Account B Razorpay credentials are not configured.');
+  }
+
+  const amountPaise = Math.round(Number(amountInr) * 100);
+  if (!Number.isFinite(amountPaise) || amountPaise <= 0) {
+    throw new Error('Invalid Payment Link amount.');
+  }
+
+  const expireBy = Math.floor(Date.now() / 1000) + 3600; // 1 hour expiry
+  const payload = {
+    amount: amountPaise,
+    currency: 'INR',
+    accept_partial: false,
+    reference_id: String(referenceId).slice(0, 40),
+    description: String(description || "Cerebrexia '26").slice(0, 200),
+    expire_by: expireBy,
+    notes,
+    ...(callbackUrl ? { callback_url: callbackUrl, callback_method: 'get' } : {}),
+  };
+
+  const cleanCustomer = {};
+  if (customer?.name) cleanCustomer.name = String(customer.name).slice(0, 80);
+  if (customer?.email) cleanCustomer.email = String(customer.email).slice(0, 120);
+  if (customer?.contact) cleanCustomer.contact = String(customer.contact).slice(0, 20);
+  if (Object.keys(cleanCustomer).length > 0) {
+    payload.customer = cleanCustomer;
+  }
+
+  const auth = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+  const res = await fetch('https://api.razorpay.com/v1/payment_links', {
+    method: 'POST',
+    headers: {
+      Authorization: `Basic ${auth}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+
+  const data = await res.json();
+  if (!res.ok || !data?.id || !data?.short_url) {
+    throw new Error(data?.error?.description || 'Failed to create Account B Payment Link.');
+  }
+
+  return {
+    payment_link_id: data.id,
+    short_url: data.short_url,
+    reference_id: data.reference_id || referenceId,
+    amount: data.amount,
+    currency: data.currency,
+  };
+}

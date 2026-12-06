@@ -72,8 +72,56 @@ export default async function handler(req, res) {
   let evt;
   try { evt = JSON.parse(raw.toString('utf8')); } catch { return res.status(400).json({ error: 'Bad JSON' }); }
 
-  if (evt.event !== 'payment.captured' && evt.event !== 'order.paid' && evt.event !== 'payment.failed') {
+  if (
+    evt.event !== 'payment.captured' &&
+    evt.event !== 'order.paid' &&
+    evt.event !== 'payment.failed' &&
+    evt.event !== 'payment_link.paid' &&
+    evt.event !== 'payment_link.expired' &&
+    evt.event !== 'payment_link.cancelled'
+  ) {
     return res.status(200).json({ ignored: true });
+  }
+
+  if (evt.event === 'payment_link.expired' || evt.event === 'payment_link.cancelled') {
+    const plId = evt.payload?.payment_link?.entity?.id;
+    if (plId) {
+      const db = createClient(SUPABASE_URL, serviceKey);
+      await db.from('razorpay_order_accounts').update({ status: 'FAILED', updated_at: new Date().toISOString() }).eq('razorpay_order_id', plId).neq('status', 'PAID');
+      if (webhookAccount === 'B') {
+        await recordAccountBPayment({ orderId: plId, paymentStatus: 'FAILED', metadata: { verified_via: 'webhook', event: evt.event } });
+      }
+    }
+    return res.status(200).json({ ok: true, mode: 'payment_link_closed' });
+  }
+
+  if (evt.event === 'payment_link.paid') {
+    const pl = evt.payload?.payment_link?.entity;
+    const plPayment = evt.payload?.payment?.entity;
+    if (!pl?.id || !plPayment?.id || pl.status !== 'paid' || pl.currency !== 'INR' || pl.amount_paid !== pl.amount) {
+      return res.status(200).json({ ignored: true });
+    }
+    const db = createClient(SUPABASE_URL, serviceKey);
+    await updateOrderAccountStatus(db, pl.id, 'PAID');
+    if (webhookAccount === 'B') {
+      await recordAccountBPayment({
+        orderId: pl.id,
+        paymentId: plPayment.id,
+        userId: pl?.notes?.user_id || null,
+        orderType: String(pl?.notes?.type || 'general').toLowerCase(),
+        customerEmail: plPayment?.email || pl?.customer?.email || null,
+        amountInr: Math.round(Number(pl.amount) / 100),
+        paymentStatus: 'PAID',
+        metadata: { verified_via: 'webhook', event: 'payment_link.paid' },
+      });
+    }
+    const orderLike = { id: pl.id, amount: pl.amount, amount_paid: pl.amount_paid, status: 'paid', notes: pl.notes || {} };
+    if (String(pl?.notes?.type || '').toLowerCase() === 'event') {
+      await finalizeEventPayment(db, orderLike, plPayment.id);
+      return res.status(200).json({ ok: true, mode: 'event' });
+    }
+    await finalizeBasicRegistration(db, { payment: plPayment, order: orderLike, sendEmail: true });
+    return res.status(200).json({ ok: true, mode: 'basic_registration' });
   }
 
   const paymentEntity = evt.payload?.payment?.entity;
