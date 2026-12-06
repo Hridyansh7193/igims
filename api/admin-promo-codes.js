@@ -227,6 +227,64 @@ export default async function handler(req, res) {
     });
   }
 
+  if (req.method === 'POST' && req.body?.action === 'smoke-test-account-b-link') {
+    try {
+      const refId = `smoke_b_${Date.now()}`.slice(0, 40);
+      const link = await createAccountBPaymentLink({
+        amountInr: 1,
+        description: 'IGIMS Account B Smoke Test',
+        referenceId: refId,
+        notes: { type: 'smoke_test', source: 'admin_diagnostic' },
+      });
+      const dbA = getSupabaseAClient();
+      const mapRes = await recordOrderAccountMapping(dbA, {
+        orderId: link.payment_link_id,
+        account: 'B',
+        orderType: 'smoke_test',
+        amountInr: 1,
+        status: 'CREATED',
+      });
+      const dbBRes = await recordAccountBPayment({
+        orderId: link.payment_link_id,
+        orderType: 'smoke_test',
+        amountInr: 1,
+        paymentStatus: 'CREATED',
+        metadata: {
+          payment_link_id: link.payment_link_id,
+          short_url: link.short_url,
+          reference_id: link.reference_id,
+        },
+      });
+      const dbAStored = Boolean(mapRes?.ok);
+      const dbBStored = Boolean(dbBRes?.stored);
+      if (!dbAStored || !dbBStored) {
+        return res.status(502).json({
+          ok: false,
+          payment_link_id: link.payment_link_id,
+          reference_id: link.reference_id,
+          dbA_stored: dbAStored,
+          dbB_stored: dbBStored,
+          error: dbBRes?.error || mapRes?.error || 'One or more DB writes failed.',
+        });
+      }
+      return res.status(200).json({
+        ok: true,
+        payment_link_id: link.payment_link_id,
+        short_url: link.short_url,
+        reference_id: link.reference_id,
+        amount: link.amount,
+        currency: link.currency,
+        dbA_stored: true,
+        dbB_stored: true,
+      });
+    } catch (err) {
+      return res.status(502).json({
+        ok: false,
+        error: err?.message || 'Account B Payment Link smoke test failed.',
+      });
+    }
+  }
+
   // 4. GET: List all promo codes (active and inactive)
   if (req.method === 'GET') {
     try {
