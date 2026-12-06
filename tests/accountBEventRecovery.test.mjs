@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getSupabaseBClient } from '../api/_razorpayRotation.js';
+import crypto from 'node:crypto';
+import { getSupabaseBClient, verifyWebhookSignatureAnyAccount } from '../api/_razorpayRotation.js';
 import { finalizeEventPayment } from '../api/_finalizeEventPayment.js';
 
 function createMockDb({ pendingRow = null, failResponsesUpsert = false } = {}) {
@@ -139,4 +140,24 @@ test('finalizeEventPayment returns registered: false on DB write failure without
 
   const res = await finalizeEventPayment(db, order, 'pay_U8hf0nsABCPXx0');
   assert.deepEqual(res, { recorded: true, registered: false });
+});
+
+test('verifyWebhookSignatureAnyAccount validates Account B raw-body HMAC and rejects invalid signatures', () => {
+  const prevA = process.env.RAZORPAY_WEBHOOK_SECRET;
+  const prevB = process.env.RAZORPAY_B_WEBHOOK_SECRET;
+  try {
+    process.env.RAZORPAY_WEBHOOK_SECRET = 'secret_a_test';
+    process.env.RAZORPAY_B_WEBHOOK_SECRET = 'secret_b_test';
+    const rawBody = JSON.stringify({ event: 'payment_link.paid', payload: { payment_link: { entity: { id: 'plink_123' } } } });
+    const sigB = crypto.createHmac('sha256', 'secret_b_test').update(rawBody).digest('hex');
+    const sigA = crypto.createHmac('sha256', 'secret_a_test').update(rawBody).digest('hex');
+
+    assert.deepEqual(verifyWebhookSignatureAnyAccount(rawBody, sigB), { valid: true, account: 'B' });
+    assert.deepEqual(verifyWebhookSignatureAnyAccount(rawBody, sigA), { valid: true, account: 'A' });
+    assert.deepEqual(verifyWebhookSignatureAnyAccount(rawBody, 'deadbeef'), { valid: false, account: null });
+    assert.deepEqual(verifyWebhookSignatureAnyAccount(rawBody, ''), { valid: false, account: null });
+  } finally {
+    process.env.RAZORPAY_WEBHOOK_SECRET = prevA;
+    process.env.RAZORPAY_B_WEBHOOK_SECRET = prevB;
+  }
 });
