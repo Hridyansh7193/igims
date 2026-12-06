@@ -129,7 +129,7 @@ export default async function handler(req, res) {
       userId: user.id,
       status: 'CREATED',
     });
-    if (!mapRes.ok) {
+    if (!mapRes.ok && assignedAccount === 'B') {
       console.error('[create-event-order] Failed to persist order mapping for', data.id, mapRes.error);
       return res.status(500).json({ error: 'Failed to persist payment order mapping. Please try again.' });
     }

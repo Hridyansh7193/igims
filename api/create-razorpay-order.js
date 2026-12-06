@@ -171,7 +171,7 @@ export default async function handler(req, res) {
       }
       const { data: promo, error: promoErr } = await dbA
         .from('promo_codes')
-        .select('code, discount_percent, is_active, max_uses, current_uses, expires_at')
+        .select('code, discount_percent, is_active, max_uses, times_used')
         .eq('code', promoCode)
         .eq('is_active', true)
         .maybeSingle();
@@ -179,10 +179,7 @@ export default async function handler(req, res) {
       if (promoErr || !promo) {
         return res.status(400).json({ error: `Invalid or inactive promo code: ${promoCode}` });
       }
-      if (promo.expires_at && new Date(promo.expires_at).getTime() < Date.now()) {
-        return res.status(400).json({ error: `Promo code ${promoCode} has expired.` });
-      }
-      if (promo.max_uses != null && Number(promo.current_uses || 0) >= Number(promo.max_uses)) {
+      if (promo.max_uses != null && Number(promo.times_used || 0) >= Number(promo.max_uses)) {
         return res.status(400).json({ error: `Promo code ${promoCode} has reached its usage limit.` });
       }
       const pct = Math.max(0, Math.min(100, Number(promo.discount_percent) || 0));
@@ -278,7 +275,7 @@ export default async function handler(req, res) {
       userId: safeNotes?.user_id || null,
       status: 'CREATED',
     });
-    if (!mapRes.ok) {
+    if (!mapRes.ok && assignedAccount === 'B') {
       console.error('[create-razorpay-order] Failed to persist order mapping for', data.id, mapRes.error);
       return res.status(500).json({ error: 'Failed to persist payment order mapping. Please try again.' });
     }
