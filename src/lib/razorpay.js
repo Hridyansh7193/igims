@@ -219,16 +219,48 @@ export async function openRazorpayCheckout({
     return;
   }
 
-  submitHostedCheckoutForm({
-    keyId: activeKeyId,
-    orderId,
-    amountPaise: Math.round(amount * 100),
-    currency: 'INR',
-    name: "Cerebrexia '26 | IGIMS Patna",
-    description,
-    image: typeof window !== 'undefined' ? `${window.location.origin}/logo.jpg` : '/logo.jpg',
-    prefill,
-    callbackUrl: typeof window !== 'undefined' ? `${window.location.origin}/api/razorpay-callback` : '/api/razorpay-callback',
-    cancelUrl: typeof window !== 'undefined' ? `${window.location.origin}/?payment_status=cancelled` : '/?payment_status=cancelled',
-  });
+  const isLoaded = await loadRazorpayScript();
+  if (isLoaded && window.Razorpay) {
+    try {
+      const rzp = new window.Razorpay({
+        key: activeKeyId,
+        amount: Math.round(amount * 100),
+        currency: 'INR',
+        name: "Cerebrexia '26 | IGIMS Patna",
+        description,
+        order_id: orderId,
+        image: typeof window !== 'undefined' ? `${window.location.origin}/logo.jpg` : '/logo.jpg',
+        prefill: {
+          name: prefill.name || '',
+          email: prefill.email || '',
+          contact: prefill.contact || '',
+        },
+        notes: { ...notes },
+        theme: {
+          color: '#C0392B',
+          backdrop_color: 'rgba(10, 5, 8, 0.92)',
+        },
+        modal: {
+          ondismiss: () => {
+            if (onDismiss) onDismiss();
+          },
+        },
+        handler: (response) => {
+          if (onSuccess) onSuccess(response);
+        },
+      });
+      rzp.on('payment.failed', (resp) => {
+        console.error('[Razorpay] Payment Failed:', resp.error);
+        alert(`Payment not completed: ${resp?.error?.description || 'Transaction cancelled or failed.'}`);
+      });
+      rzp.open();
+      return;
+    } catch (err) {
+      console.warn('[Razorpay] Exception opening Razorpay modal:', err);
+      alert('Could not launch payment gateway. Please check your connection and try again.');
+      return;
+    }
+  }
+
+  alert('Could not initialize Razorpay checkout. Please refresh the page and try again.');
 }
