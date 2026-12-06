@@ -510,7 +510,7 @@ export async function finalizeBasicRegistration(
     } catch (_) {}
   }
 
-  const workerId = crypto.randomUUID();
+  const workerId = earlyLockOwner;
   let rpcAlreadyPaid = false;
   let finalTickets = savedTickets;
 
