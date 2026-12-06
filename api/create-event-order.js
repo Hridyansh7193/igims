@@ -35,6 +35,26 @@ const SUPABASE_ANON = getCleanSupabaseKey(
  * The amount is ALWAYS computed here from api/_eventFees.js - the client's
  * amount is never trusted.
  */
+export function validateAccountBEventForm(form, maxBytes = 60000) {
+  if (!form || typeof form !== 'object' || Array.isArray(form)) {
+    return { ok: false, error: 'Missing or invalid registration form payload.' };
+  }
+  if (!Array.isArray(form.answers) || form.answers.length === 0) {
+    return { ok: false, error: 'Registration form answers are required.' };
+  }
+  let serialized;
+  try {
+    serialized = JSON.stringify(form);
+  } catch {
+    return { ok: false, error: 'Registration form payload is not serializable.' };
+  }
+  const bytes = Buffer.byteLength(serialized, 'utf8');
+  if (bytes > maxBytes) {
+    return { ok: false, error: `Registration form payload exceeds ${maxBytes} byte limit.` };
+  }
+  return { ok: true, pending: form, bytes };
+}
+
 export default async function handler(req, res) {
   setSecureCorsHeaders(req, res, 'POST, OPTIONS');
   if (req.method === 'OPTIONS') return res.status(200).end();
@@ -106,6 +126,10 @@ export default async function handler(req, res) {
   };
 
   if (assignedAccount === 'B') {
+    const formCheck = validateAccountBEventForm(form);
+    if (!formCheck.ok) {
+      return res.status(400).json({ error: formCheck.error });
+    }
     try {
       const appUrl = (process.env.APP_URL || '').replace(/\/$/, '');
       const callbackUrl = appUrl ? `${appUrl}/api/razorpay-callback` : undefined;
@@ -152,7 +176,6 @@ export default async function handler(req, res) {
         await cancelAccountBPaymentLink(link.payment_link_id);
         return res.status(500).json({ error: 'Server configuration error: cannot persist pending event registration.' });
       }
-      const pending = form && typeof form === 'object' && JSON.stringify(form).length < 60000 ? form : null;
       const { error: insErr } = await createClient(SUPABASE_URL, SERVICE_KEY).from('event_payments').insert({
         user_id: user.id,
         event_name: String(eventName || '').slice(0, 100) || null,
@@ -161,7 +184,7 @@ export default async function handler(req, res) {
         amount_inr: fee.amount,
         razorpay_order_id: link.payment_link_id,
         status: 'CREATED',
-        payload: pending,
+        payload: formCheck.pending,
       });
       if (insErr) {
         console.error('[create-event-order] Account B pending row failed:', insErr);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { getSupabaseBClient, verifyWebhookSignatureAnyAccount } from '../api/_razorpayRotation.js';
 import { finalizeEventPayment } from '../api/_finalizeEventPayment.js';
+import { validateAccountBEventForm } from '../api/create-event-order.js';
 
 function createMockDb({ pendingRow = null, failResponsesUpsert = false } = {}) {
   const state = {
@@ -160,4 +161,32 @@ test('verifyWebhookSignatureAnyAccount validates Account B raw-body HMAC and rej
     process.env.RAZORPAY_WEBHOOK_SECRET = prevA;
     process.env.RAZORPAY_B_WEBHOOK_SECRET = prevB;
   }
+});
+
+test('validateAccountBEventForm rejects missing, empty, invalid, and non-serializable forms', () => {
+  assert.equal(validateAccountBEventForm(null).ok, false);
+  assert.equal(validateAccountBEventForm(undefined).ok, false);
+  assert.equal(validateAccountBEventForm([]).ok, false);
+  assert.equal(validateAccountBEventForm({}).ok, false);
+  assert.equal(validateAccountBEventForm({ answers: [] }).ok, false);
+
+  const circular = { answers: [{ id: 'a', value: 'x' }] };
+  circular.self = circular;
+  assert.equal(validateAccountBEventForm(circular).ok, false);
+});
+
+test('validateAccountBEventForm enforces exact 60000 UTF-8 byte limit', () => {
+  const base = { answers: [{ id: 'ign', value: '' }] };
+  const overhead = Buffer.byteLength(JSON.stringify(base), 'utf8');
+  const exactForm = { answers: [{ id: 'ign', value: 'a'.repeat(60000 - overhead) }] };
+  const exactRes = validateAccountBEventForm(exactForm, 60000);
+  assert.equal(exactRes.ok, true);
+  assert.equal(exactRes.bytes, 60000);
+
+  const overForm = { answers: [{ id: 'ign', value: 'a'.repeat(60001 - overhead) }] };
+  assert.equal(validateAccountBEventForm(overForm, 60000).ok, false);
+
+  // Multi-byte UTF-8: 20001 '₹' chars = 20001 JS chars (< 60000), but 60003 UTF-8 bytes (> 60000)
+  const utf8Over = { answers: [{ id: 'ign', value: '₹'.repeat(20001) }] };
+  assert.equal(validateAccountBEventForm(utf8Over, 60000).ok, false);
 });
