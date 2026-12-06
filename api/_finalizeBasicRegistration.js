@@ -110,7 +110,49 @@ export async function finalizeBasicRegistration(
     ...(order?.notes && typeof order.notes === 'object' ? order.notes : {}),
   };
 
-  // 1. Check idempotency: have tickets already been issued for this exact Razorpay payment?
+  // 1. Atomic payment-level lock BEFORE any ticket insert (prevents simultaneous webhook + browser duplicate QR)
+  const earlyLockOwner = crypto.randomUUID();
+  const { error: lockErr } = await db.from('payment_reconciliations').insert({
+    razorpay_payment_id: paymentId,
+    razorpay_order_id: orderId,
+    lead_name: String(notes.name || payment?.email || 'Attendee').slice(0, 120),
+    lead_email: String(notes.email || payment?.email || '').trim().toLowerCase(),
+    payment_status: 'PROCESSING',
+    source: 'SERVER_LOCK',
+    notes: earlyLockOwner,
+  });
+
+  if (lockErr && lockErr.code === '23505') {
+    const { data: existingRec } = await db
+      .from('payment_reconciliations')
+      .select('payment_status, updated_at')
+      .eq('razorpay_payment_id', paymentId)
+      .maybeSingle();
+
+    const { data: existingByPay } = await db
+      .from('tickets')
+      .select('*')
+      .contains('metadata', { razorpay_payment_id: paymentId });
+
+    if (Array.isArray(existingByPay) && existingByPay.length > 0) {
+      return {
+        alreadyRecorded: true,
+        userId: existingByPay[0].user_id || userIdHint || notes.user_id || null,
+        participantId: null,
+        basicRegistrationId: null,
+        tickets: existingByPay,
+        emailsSent: 0,
+        email: existingByPay[0].attendee_email || '',
+        name: existingByPay[0].attendee_name || '',
+      };
+    }
+
+    if (existingRec?.payment_status === 'PROCESSING') {
+      throw new Error(`Payment ${paymentId} is currently being finalized by another worker. Please retry.`);
+    }
+  }
+
+  // 1B. Check idempotency: have tickets already been issued for this exact Razorpay payment?
   try {
     const { data: existingByPay } = await db
       .from('tickets')
