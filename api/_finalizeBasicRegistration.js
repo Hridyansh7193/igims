@@ -12,9 +12,34 @@ function createSecureToken() {
   return `CRX26_${time}_${rand}`.toUpperCase();
 }
 
-function createTicketNumber(prefix = 'BR', suffix = '') {
-  const num = crypto.randomInt(100000, 1000000);
-  return `CRX26-${prefix}-${num}${suffix ? `-${suffix}` : ''}`;
+export function createTicketNumber(prefix = 'BR', suffix = '') {
+  const token = crypto.randomBytes(4).toString('hex').toUpperCase();
+  return `CRX26-${prefix}-${token}${suffix ? `-${suffix}` : ''}`;
+}
+
+export async function callFinalizeBrAtomicWithRetry(
+  db,
+  { paymentId, workerId, reconciliation, initialTickets, rebuildTickets, maxAttempts = 3 },
+) {
+  let tickets = initialTickets;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const { data: rpcRes, error: rpcErr } = await db.rpc('finalize_br_atomic', {
+      p_payment_id: paymentId,
+      p_lock_owner: workerId,
+      p_reconciliation: reconciliation,
+      p_tickets: tickets,
+    });
+    if (!rpcErr) {
+      return { rpcRes, tickets };
+    }
+    const isTicketCollision = String(rpcErr.message || '').includes('tickets_ticket_number_key');
+    if (isTicketCollision && attempt < maxAttempts && typeof rebuildTickets === 'function') {
+      tickets = rebuildTickets();
+      continue;
+    }
+    console.error('[finalizeBR] finalize_br_atomic RPC failed:', rpcErr.message);
+    throw new Error(`Atomic finalization failed for payment ${paymentId}: ${rpcErr.message}`);
+  }
 }
 
 function splitName(fullName, email) {
@@ -514,10 +539,10 @@ export async function finalizeBasicRegistration(
   let rpcAlreadyPaid = false;
   let finalTickets = savedTickets;
 
-  const { data: rpcRes, error: rpcErr } = await db.rpc('finalize_br_atomic', {
-    p_payment_id: paymentId,
-    p_lock_owner: workerId,
-    p_reconciliation: {
+  const { rpcRes, tickets: committedTickets } = await callFinalizeBrAtomicWithRetry(db, {
+    paymentId,
+    workerId,
+    reconciliation: {
       razorpay_order_id: orderId,
       lead_name: fullName,
       lead_email: cleanEmail,
@@ -527,13 +552,14 @@ export async function finalizeBasicRegistration(
       promo_code: promoCode,
       source: 'SERVER_VERIFIED',
     },
-    p_tickets: savedTickets,
+    initialTickets: savedTickets,
+    rebuildTickets: () =>
+      savedTickets.map((t) => ({
+        ...t,
+        ticket_number: createTicketNumber('BR'),
+      })),
   });
-
-  if (rpcErr) {
-    console.error('[finalizeBR] finalize_br_atomic RPC failed:', rpcErr.message);
-    throw new Error(`Atomic finalization failed for payment ${paymentId}: ${rpcErr.message}`);
-  }
+  finalTickets = committedTickets;
 
   const rpcStatus = rpcRes?.status;
   if (rpcStatus === 'LOCKED_BY_OTHER') {

@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { getSupabaseBClient, verifyWebhookSignatureAnyAccount } from '../api/_razorpayRotation.js';
 import { finalizeEventPayment } from '../api/_finalizeEventPayment.js';
 import { validateAccountBEventForm } from '../api/create-event-order.js';
+import { createTicketNumber, callFinalizeBrAtomicWithRetry } from '../api/_finalizeBasicRegistration.js';
 
 function createMockDb({ pendingRow = null, failResponsesUpsert = false } = {}) {
   const state = {
@@ -189,4 +190,150 @@ test('validateAccountBEventForm enforces exact 60000 UTF-8 byte limit', () => {
   // Multi-byte UTF-8: 20001 '₹' chars = 20001 JS chars (< 60000), but 60003 UTF-8 bytes (> 60000)
   const utf8Over = { answers: [{ id: 'ign', value: '₹'.repeat(20001) }] };
   assert.equal(validateAccountBEventForm(utf8Over, 60000).ok, false);
+});
+
+test('createTicketNumber uses 8-char cryptographic hex suffix', () => {
+  const t1 = createTicketNumber('BR');
+  const t2 = createTicketNumber('BR');
+  assert.match(t1, /^CRX26-BR-[0-9A-F]{8}$/);
+  assert.notEqual(t1, t2);
+});
+
+test('callFinalizeBrAtomicWithRetry retries on tickets_ticket_number_key and stops on unrelated errors or maxAttempts', async () => {
+  let calls = 0;
+  const dbRetrySuccess = {
+    async rpc(_fn, params) {
+      calls += 1;
+      if (calls === 1) {
+        return { data: null, error: { message: 'duplicate key value violates unique constraint "tickets_ticket_number_key"' } };
+      }
+      return { data: { status: 'COMMITTED', tickets: params.p_tickets }, error: null };
+    },
+  };
+  const res = await callFinalizeBrAtomicWithRetry(dbRetrySuccess, {
+    paymentId: 'pay_test',
+    workerId: 'w1',
+    reconciliation: {},
+    initialTickets: [{ ticket_number: 'CRX26-BR-11111111' }],
+    rebuildTickets: () => [{ ticket_number: 'CRX26-BR-22222222' }],
+  });
+  assert.equal(calls, 2);
+  assert.equal(res.tickets[0].ticket_number, 'CRX26-BR-22222222');
+
+  let unrelatedCalls = 0;
+  const dbUnrelated = {
+    async rpc() {
+      unrelatedCalls += 1;
+      return { data: null, error: { message: 'connection timeout' } };
+    },
+  };
+  await assert.rejects(
+    () =>
+      callFinalizeBrAtomicWithRetry(dbUnrelated, {
+        paymentId: 'pay_test',
+        workerId: 'w1',
+        reconciliation: {},
+        initialTickets: [{ ticket_number: 'CRX26-BR-11111111' }],
+        rebuildTickets: () => [{ ticket_number: 'CRX26-BR-22222222' }],
+      }),
+    /connection timeout/,
+  );
+  assert.equal(unrelatedCalls, 1);
+
+  let maxCalls = 0;
+  const dbAlwaysCollide = {
+    async rpc() {
+      maxCalls += 1;
+      return { data: null, error: { message: 'tickets_ticket_number_key' } };
+    },
+  };
+  await assert.rejects(
+    () =>
+      callFinalizeBrAtomicWithRetry(dbAlwaysCollide, {
+        paymentId: 'pay_test',
+        workerId: 'w1',
+        reconciliation: {},
+        initialTickets: [{ ticket_number: 'CRX26-BR-11111111' }],
+        rebuildTickets: () => [{ ticket_number: 'CRX26-BR-22222222' }],
+        maxAttempts: 3,
+      }),
+    /tickets_ticket_number_key/,
+  );
+  assert.equal(maxCalls, 3);
+});
+
+test('razorpay-webhook handler returns HTTP 500 { error: "Retry" } on lock contention without leaking internals', async () => {
+  const prevSecretB = process.env.RAZORPAY_B_WEBHOOK_SECRET;
+  const prevKeyIdB = process.env.RAZORPAY_B_KEY_ID;
+  const prevKeySecB = process.env.RAZORPAY_B_KEY_SECRET;
+  const prevSupaUrl = process.env.SUPABASE_URL;
+  const prevSupaKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const prevFetch = globalThis.fetch;
+
+  try {
+    process.env.RAZORPAY_B_WEBHOOK_SECRET = 'secret_b_handler_test';
+    process.env.RAZORPAY_B_KEY_ID = 'rzp_test_dummy';
+    process.env.RAZORPAY_B_KEY_SECRET = 'rzp_secret_dummy';
+    process.env.SUPABASE_URL = 'https://exampleproj.supabase.co';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.dummy_signature_123456';
+
+    const { default: webhookHandler } = await import(`../api/razorpay-webhook.js?test=${Date.now()}`);
+
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ message: 'currently being finalized by another worker' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    const rawBody = JSON.stringify({
+      event: 'payment_link.paid',
+      payload: {
+        payment_link: {
+          entity: {
+            id: 'plink_test_lock',
+            status: 'paid',
+            currency: 'INR',
+            amount: 20000,
+            amount_paid: 20000,
+            notes: { type: 'basic_registration', user_id: 'u1' },
+          },
+        },
+        payment: {
+          entity: { id: 'pay_test_lock', email: 'test@example.com', amount: 20000, status: 'captured' },
+        },
+      },
+    });
+    const sig = crypto.createHmac('sha256', 'secret_b_handler_test').update(rawBody).digest('hex');
+
+    const req = {
+      method: 'POST',
+      headers: { 'x-razorpay-signature': sig },
+      async *[Symbol.asyncIterator]() {
+        yield Buffer.from(rawBody);
+      },
+    };
+    const res = {
+      statusCode: 200,
+      body: null,
+      status(code) {
+        this.statusCode = code;
+        return this;
+      },
+      json(payload) {
+        this.body = payload;
+        return this;
+      },
+    };
+
+    await webhookHandler(req, res);
+    assert.equal(res.statusCode, 500);
+    assert.deepEqual(res.body, { error: 'Retry' });
+  } finally {
+    process.env.RAZORPAY_B_WEBHOOK_SECRET = prevSecretB;
+    process.env.RAZORPAY_B_KEY_ID = prevKeyIdB;
+    process.env.RAZORPAY_B_KEY_SECRET = prevKeySecB;
+    process.env.SUPABASE_URL = prevSupaUrl;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = prevSupaKey;
+    globalThis.fetch = prevFetch;
+  }
 });

@@ -116,12 +116,17 @@ export default async function handler(req, res) {
       });
     }
     const orderLike = { id: pl.id, amount: pl.amount, amount_paid: pl.amount_paid, status: 'paid', notes: pl.notes || {} };
-    if (String(pl?.notes?.type || '').toLowerCase() === 'event') {
-      await finalizeEventPayment(db, orderLike, plPayment.id);
-      return res.status(200).json({ ok: true, mode: 'event' });
+    try {
+      if (String(pl?.notes?.type || '').toLowerCase() === 'event') {
+        await finalizeEventPayment(db, orderLike, plPayment.id);
+        return res.status(200).json({ ok: true, mode: 'event' });
+      }
+      await finalizeBasicRegistration(db, { payment: plPayment, order: orderLike, sendEmail: true });
+      return res.status(200).json({ ok: true, mode: 'basic_registration' });
+    } catch (err) {
+      console.error('[razorpay-webhook] payment_link.paid error:', err);
+      return res.status(500).json({ error: 'Retry' });
     }
-    await finalizeBasicRegistration(db, { payment: plPayment, order: orderLike, sendEmail: true });
-    return res.status(200).json({ ok: true, mode: 'basic_registration' });
   }
 
   const paymentEntity = evt.payload?.payment?.entity;
