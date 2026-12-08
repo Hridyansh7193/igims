@@ -224,6 +224,42 @@ export default async function handler(req, res) {
   }
 
   let assignedAccount = 'A';
+  if (numAmount === 0) {
+    if (!dbA) {
+      return res.status(500).json({ error: 'Database A unavailable for payment_pending.' });
+    }
+    const { data: pendingRow, error: pendingErr } = await dbA
+      .from('payment_pending')
+      .insert({
+        user_id: safeNotes?.user_id || null,
+        full_name: safeNotes?.name || safeNotes?.lead_name || null,
+        email: safeNotes?.email || null,
+        phone: safeNotes?.phone || null,
+        college: safeNotes?.college || null,
+        promo_code: String(safeNotes?.promo_code || '').trim().toUpperCase() || null,
+        original_amount: Number(safeNotes?.original_amount || 0) || 0,
+        final_amount: 0,
+        registration_type: safeNotes?.registration_type || 'SOLO',
+        group_size: Number(safeNotes?.group_size || 1) || 1,
+        notes: safeNotes || {},
+        status: 'PENDING',
+      })
+      .select('id')
+      .single();
+    if (pendingErr) {
+      console.error('[create-razorpay-order] payment_pending insert error:', pendingErr.message);
+      return res.status(500).json({ error: 'Failed to save pending registration.' });
+    }
+    return res.status(200).json({
+      ok: true,
+      zero_amount: true,
+      payment_pending: true,
+      payment_pending_id: pendingRow?.id || null,
+      amount: 0,
+      currency: 'INR',
+    });
+  }
+
   let rotationIndex = null;
   if (noteType !== 'accommodation') {
     try {
