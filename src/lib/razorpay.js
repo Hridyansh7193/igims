@@ -188,6 +188,15 @@ export async function openRazorpayCheckout({
     });
     const orderData = await orderRes.json().catch(() => ({}));
     if (orderRes.ok) {
+      if (orderData.zero_amount) {
+        if (onSuccess) {
+          onSuccess({
+            razorpay_payment_id: `free_${orderData.payment_pending_id || Date.now()}`,
+            zero_amount: true,
+          });
+        }
+        return;
+      }
       if (orderData.payment_link_url) {
         if (typeof window !== 'undefined') {
           window.location.assign(orderData.payment_link_url);
