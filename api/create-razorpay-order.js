@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { finalizeBasicRegistration } from './_finalizeBasicRegistration.js';
 import {
   sanitizeAlphaNumDash,
   checkRateLimit,
