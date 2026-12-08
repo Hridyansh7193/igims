@@ -365,3 +365,26 @@ test('assertSafeDatabaseMutation blocks Preview mutations on both DB A and confi
     process.env.SUPABASE_B_PROD_REF = prevProdBRef;
   }
 });
+
+test('callFinalizeBrAtomicWithRetry retries on tickets_qr_token_key and regenerates both ticket_number and qr_token', async () => {
+  let calls = 0;
+  const dbQrCollide = {
+    async rpc(_fn, params) {
+      calls += 1;
+      if (calls === 1) {
+        return { data: null, error: { message: 'duplicate key value violates unique constraint "tickets_qr_token_key"' } };
+      }
+      return { data: { status: 'COMMITTED', tickets: params.p_tickets }, error: null };
+    },
+  };
+  const res = await callFinalizeBrAtomicWithRetry(dbQrCollide, {
+    paymentId: 'pay_qr_test',
+    workerId: 'w1',
+    reconciliation: {},
+    initialTickets: [{ ticket_number: 'CRX26-BR-11111111', qr_token: 'CRX26_OLD_TOKEN' }],
+    rebuildTickets: () => [{ ticket_number: 'CRX26-BR-22222222', qr_token: 'CRX26_NEW_TOKEN' }],
+  });
+  assert.equal(calls, 2);
+  assert.equal(res.tickets[0].ticket_number, 'CRX26-BR-22222222');
+  assert.equal(res.tickets[0].qr_token, 'CRX26_NEW_TOKEN');
+});

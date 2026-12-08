@@ -7,7 +7,7 @@ import { assertSafeDatabaseMutation } from './_security.js';
 import { sendTicketEmailDirect } from './_ticketEmail.js';
 
 function createSecureToken() {
-  const rand = crypto.randomBytes(5).toString('hex');
+  const rand = crypto.randomBytes(8).toString('hex');
   const time = Date.now().toString(36);
   return `CRX26_${time}_${rand}`.toUpperCase();
 }
@@ -32,8 +32,10 @@ export async function callFinalizeBrAtomicWithRetry(
     if (!rpcErr) {
       return { rpcRes, tickets };
     }
-    const isTicketCollision = String(rpcErr.message || '').includes('tickets_ticket_number_key');
-    if (isTicketCollision && attempt < maxAttempts && typeof rebuildTickets === 'function') {
+    const errMsg = String(rpcErr.message || '');
+    const isUniqueCollision =
+      errMsg.includes('tickets_ticket_number_key') || errMsg.includes('tickets_qr_token_key');
+    if (isUniqueCollision && attempt < maxAttempts && typeof rebuildTickets === 'function') {
       tickets = rebuildTickets();
       continue;
     }
@@ -557,6 +559,7 @@ export async function finalizeBasicRegistration(
       savedTickets.map((t) => ({
         ...t,
         ticket_number: createTicketNumber('BR'),
+        qr_token: createSecureToken(),
       })),
   });
   finalTickets = committedTickets;
