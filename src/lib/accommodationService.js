@@ -75,7 +75,7 @@ export async function getAccommodationBookings(userId) {
     console.warn('[accommodationService] fetch all error:', err);
   }
 
-  const single = await getAccommodationBooking(userId);
+  const single = await fetchUserAccommodation(userId);
   return single ? [single] : [];
 }
 
@@ -176,6 +176,8 @@ export async function bookAccommodationWithRazorpay({
         user_id: user.id,
         gender: gender || 'BOYS',
         num_days: String(numDays),
+        selected_dates: datesSummary,
+        name: fullName,
         email,
         phone,
         college,

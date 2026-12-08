@@ -16,7 +16,8 @@ import {
 import { sendTicketEmailDirect } from './_ticketEmail.js';
 import { createGmailTransporter, getGmailConfig } from './_email.js';
 import { finalizeBasicRegistration, buildAuthUserEmailMap } from './_finalizeBasicRegistration.js';
-import { isAccountBConfigured, getAccountCredentials } from './_razorpayRotation.js';
+import { getAccountCredentials, isAccountBConfigured, getSupabaseBClient } from './_razorpayRotation.js';
+import { runAccommodationAndBrAudit } from './_auditAndAccommodation.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
 const SUPABASE_KEY = resolveSupabaseServerKey();
@@ -106,9 +107,14 @@ export default async function handler(req, res) {
   const operatorName = decodedSession?.user || req.body?.portal_username || 'booking_desk';
 
   // Enforce environment isolation on database mutations
-  if (['create-booking', 'issue-missing-pass', 'sync-all-reconciliations', 'reconcile-razorpay-captured'].includes(req.body?.action)) {
+  if (
+    ['create-booking', 'issue-missing-pass', 'sync-all-reconciliations', 'reconcile-razorpay-captured'].includes(req.body?.action) ||
+    (req.body?.action === 'audit-and-fix-all' && req.body?.fix)
+  ) {
     try {
       assertSafeDatabaseMutation(SUPABASE_URL);
+      const dbBCheck = getSupabaseBClient();
+      if (dbBCheck?.supabaseUrl) assertSafeDatabaseMutation(dbBCheck.supabaseUrl);
     } catch (isolationErr) {
       return res.status(isolationErr.statusCode || 403).json({ error: isolationErr.message });
     }
@@ -392,45 +398,68 @@ export default async function handler(req, res) {
     }
     const cleanQ = rawQ.toLowerCase();
 
-    // 1. Search payment_reconciliations table
+    const dbB = getSupabaseBClient();
+    const dbsToSearch = [
+      { client: supabase, tag: 'A' },
+      ...(dbB ? [{ client: dbB, tag: 'B' }] : []),
+    ];
+
+    // 1. Search payment_reconciliations table across DB A & DB B
     let reconciliations = [];
-    try {
-      const { data: recData } = await supabase
-        .from('payment_reconciliations')
-        .select('*')
-        .or(`razorpay_payment_id.ilike.%${cleanQ}%,lead_email.ilike.%${cleanQ}%,lead_phone.ilike.%${cleanQ}%,lead_name.ilike.%${cleanQ}%`);
-      if (recData && recData.length > 0) {
-        reconciliations = recData;
-      }
-    } catch (_) { }
-
-    // 2. Search tickets table directly (matches ticket_number, email, phone, name)
-    let tickets = [];
-    try {
-      const { data: tktData } = await supabase
-        .from('tickets')
-        .select('*')
-        .or(`ticket_number.ilike.%${cleanQ}%,attendee_email.ilike.%${cleanQ}%,attendee_phone.ilike.%${cleanQ}%,attendee_name.ilike.%${cleanQ}%`)
-        .order('created_at', { ascending: false });
-      if (tktData && tktData.length > 0) {
-        tickets = tktData;
-      }
-    } catch (_) { }
-
-    // 3. If query looks like a payment ID or order ID, also scan tickets metadata
-    if (cleanQ.startsWith('pay_') || cleanQ.startsWith('order_')) {
+    const seenRecIds = new Set();
+    for (const { client, tag } of dbsToSearch) {
       try {
-        const { data: metaTkts } = await supabase
-          .from('tickets')
+        const { data: recData } = await client
+          .from('payment_reconciliations')
           .select('*')
-          .filter('metadata->>razorpay_payment_id', 'eq', rawQ);
-        if (metaTkts && metaTkts.length > 0) {
-          const existingIds = new Set(tickets.map((t) => t.id));
-          metaTkts.forEach((t) => {
-            if (!existingIds.has(t.id)) tickets.push(t);
-          });
+          .or(`razorpay_payment_id.ilike.%${cleanQ}%,lead_email.ilike.%${cleanQ}%,lead_phone.ilike.%${cleanQ}%,lead_name.ilike.%${cleanQ}%`);
+        for (const r of recData || []) {
+          const key = r.razorpay_payment_id || `${tag}_${r.id}`;
+          if (!seenRecIds.has(key)) {
+            seenRecIds.add(key);
+            reconciliations.push({ ...r, source_db: tag });
+          }
         }
       } catch (_) { }
+    }
+
+    // 2. Search tickets table directly across DB A & DB B (matches ticket_number, email, phone, name)
+    let tickets = [];
+    const seenTicketNumbers = new Set();
+    for (const { client, tag } of dbsToSearch) {
+      try {
+        const { data: tktData } = await client
+          .from('tickets')
+          .select('*')
+          .or(`ticket_number.ilike.%${cleanQ}%,attendee_email.ilike.%${cleanQ}%,attendee_phone.ilike.%${cleanQ}%,attendee_name.ilike.%${cleanQ}%`)
+          .order('created_at', { ascending: false });
+        for (const t of tktData || []) {
+          const key = t.ticket_number || `${tag}_${t.id}`;
+          if (!seenTicketNumbers.has(key)) {
+            seenTicketNumbers.add(key);
+            tickets.push({ ...t, source_db: tag });
+          }
+        }
+      } catch (_) { }
+    }
+
+    // 3. If query looks like a payment ID or order ID, also scan tickets metadata across DB A & DB B
+    if (cleanQ.startsWith('pay_') || cleanQ.startsWith('order_')) {
+      for (const { client, tag } of dbsToSearch) {
+        try {
+          const { data: metaTkts } = await client
+            .from('tickets')
+            .select('*')
+            .filter('metadata->>razorpay_payment_id', 'eq', rawQ);
+          for (const t of metaTkts || []) {
+            const key = t.ticket_number || `${tag}_${t.id}`;
+            if (!seenTicketNumbers.has(key)) {
+              seenTicketNumbers.add(key);
+              tickets.push({ ...t, source_db: tag });
+            }
+          }
+        } catch (_) { }
+      }
     }
 
     return res.status(200).json({
@@ -449,11 +478,26 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: 'Ticket number is required' });
     }
 
-    const { data: ticket, error: tErr } = await supabase
+    const dbB = getSupabaseBClient();
+    let ownerClient = supabase;
+    let { data: ticket, error: tErr } = await supabase
       .from('tickets')
       .select('*')
       .eq('ticket_number', ticket_number.trim())
       .maybeSingle();
+
+    if (!ticket && dbB) {
+      const resB = await dbB
+        .from('tickets')
+        .select('*')
+        .eq('ticket_number', ticket_number.trim())
+        .maybeSingle();
+      if (resB.data) {
+        ticket = resB.data;
+        tErr = null;
+        ownerClient = dbB;
+      }
+    }
 
     if (tErr || !ticket) {
       return res.status(404).json({ error: `Ticket not found in database: ${ticket_number}` });
@@ -464,10 +508,10 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: 'Invalid recipient email address' });
     }
 
-    // If an email correction was provided, update it in the tickets table
+    // If an email correction was provided, update it in the owning tickets table
     if (email_override && email_override.trim().toLowerCase() !== (ticket.attendee_email || '').trim().toLowerCase()) {
       try {
-        await supabase
+        await ownerClient
           .from('tickets')
           .update({ attendee_email: targetEmail, updated_at: new Date().toISOString() })
           .eq('id', ticket.id);
@@ -505,18 +549,38 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: 'Provide either razorpay_payment_id or ticket_numbers.' });
     }
 
+    const dbB = getSupabaseBClient();
+    const dbsToCheck = [
+      { client: supabase, tag: 'A' },
+      ...(dbB ? [{ client: dbB, tag: 'B' }] : []),
+    ];
+
     let ticketsToSend = [];
-    if (list.length > 0) {
-      const { data, error } = await supabase.from('tickets').select('*').in('ticket_number', list);
-      if (error) return res.status(500).json({ error: error.message });
-      ticketsToSend = data || [];
-    } else {
-      const { data, error } = await supabase
-        .from('tickets')
-        .select('*')
-        .filter('metadata->>razorpay_payment_id', 'eq', cleanPayId);
-      if (error) return res.status(500).json({ error: error.message });
-      ticketsToSend = data || [];
+    const seenTicketKeys = new Set();
+    for (const { client, tag } of dbsToCheck) {
+      if (list.length > 0) {
+        const { data, error } = await client.from('tickets').select('*').in('ticket_number', list);
+        if (error && tag === 'A') return res.status(500).json({ error: error.message });
+        for (const t of data || []) {
+          if (!seenTicketKeys.has(t.ticket_number)) {
+            seenTicketKeys.add(t.ticket_number);
+            ticketsToSend.push({ ...t, _ownerClient: client });
+          }
+        }
+      } else {
+        const { data, error } = await client
+          .from('tickets')
+          .select('*')
+          .filter('metadata->>razorpay_payment_id', 'eq', cleanPayId);
+        if (error && tag === 'A') return res.status(500).json({ error: error.message });
+        for (const t of data || []) {
+          const k = t.ticket_number || `${tag}_${t.id}`;
+          if (!seenTicketKeys.has(k)) {
+            seenTicketKeys.add(k);
+            ticketsToSend.push({ ...t, _ownerClient: client });
+          }
+        }
+      }
     }
 
     if (ticketsToSend.length === 0) {
@@ -524,7 +588,7 @@ export default async function handler(req, res) {
     }
 
     // Apply any per-ticket email overrides cleanly before sending
-    let anyEmailUpdated = false;
+    const updatedClients = new Set();
     const nowIso = new Date().toISOString();
     for (const t of ticketsToSend) {
       const rawOverride = overridesMap[t.ticket_number];
@@ -533,28 +597,33 @@ export default async function handler(req, res) {
       if (!cleanOverride || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanOverride)) continue;
       if (cleanOverride !== String(t.attendee_email || '').trim().toLowerCase()) {
         try {
-          assertSafeDatabaseMutation(SUPABASE_URL);
-          await supabase
+          const targetClient = t._ownerClient || supabase;
+          assertSafeDatabaseMutation(targetClient.supabaseUrl || SUPABASE_URL);
+          await targetClient
             .from('tickets')
             .update({ attendee_email: cleanOverride, updated_at: nowIso })
             .eq('id', t.id);
-          anyEmailUpdated = true;
+          updatedClients.add(targetClient);
         } catch (_) {}
         t.attendee_email = cleanOverride;
       }
     }
 
-    if (anyEmailUpdated && cleanPayId) {
-      try {
-        assertSafeDatabaseMutation(SUPABASE_URL);
-        await supabase
-          .from('payment_reconciliations')
-          .update({
-            attendee_emails: ticketsToSend.map((t) => String(t.attendee_email || '').trim().toLowerCase()),
-            updated_at: nowIso,
-          })
-          .eq('razorpay_payment_id', cleanPayId);
-      } catch (_) {}
+    if (updatedClients.size > 0 && cleanPayId) {
+      for (const targetClient of updatedClients) {
+        try {
+          assertSafeDatabaseMutation(targetClient.supabaseUrl || SUPABASE_URL);
+          await targetClient
+            .from('payment_reconciliations')
+            .update({
+              attendee_emails: ticketsToSend
+                .filter((t) => (t._ownerClient || supabase) === targetClient)
+                .map((t) => String(t.attendee_email || '').trim().toLowerCase()),
+              updated_at: nowIso,
+            })
+            .eq('razorpay_payment_id', cleanPayId);
+        } catch (_) {}
+      }
     }
 
     let pooledTransporter = null;
@@ -834,7 +903,11 @@ export default async function handler(req, res) {
           throw new Error(`Razorpay API lookup failed (${r.status}): ${errText.slice(0, 200)}`);
         }
         const json = await r.json();
-        const itemsA = Array.isArray(json?.items) ? json.items : [];
+        const itemsA = (Array.isArray(json?.items) ? json.items : []).map((p) => ({
+          ...p,
+          _account: 'A',
+          _authHeader: authHeader,
+        }));
 
         if (!isAccountBConfigured()) return itemsA;
 
@@ -849,7 +922,11 @@ export default async function handler(req, res) {
           return itemsA;
         }
         const jsonB = await rB.json();
-        const itemsB = Array.isArray(jsonB?.items) ? jsonB.items : [];
+        const itemsB = (Array.isArray(jsonB?.items) ? jsonB.items : []).map((p) => ({
+          ...p,
+          _account: 'B',
+          _authHeader: authHeaderB,
+        }));
         return [...itemsA, ...itemsB];
       };
 
@@ -955,7 +1032,7 @@ export default async function handler(req, res) {
           chunk.map(async (p) => {
             if (!p.order_id) return null;
             const ro = await fetch(`https://api.razorpay.com/v1/orders/${encodeURIComponent(p.order_id)}`, {
-              headers: { Authorization: authHeader },
+              headers: { Authorization: p._authHeader || authHeader },
             });
             return ro.ok ? await ro.json() : null;
           })
@@ -1141,6 +1218,37 @@ export default async function handler(req, res) {
       });
     } catch (err) {
       return res.status(500).json({ error: err.message });
+    }
+  }
+
+  // 9. ACTION: LIST ACCOMMODATIONS (Fast DB Roster)
+  if (req.method === 'POST' && req.body?.action === 'list-accommodations') {
+    try {
+      const { data, error } = await supabase
+        .from('accommodation_bookings')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(500);
+      if (error) return res.status(500).json({ error: error.message });
+      return res.status(200).json({ success: true, accommodations: data || [] });
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  }
+
+  // 10. ACTION: AUDIT & FIX ACCOMMODATIONS + BR/TICKET ASSIGNMENTS (RAZORPAY A+B VS DB A+B)
+  if (req.method === 'POST' && req.body?.action === 'audit-and-fix-all') {
+    try {
+      const result = await runAccommodationAndBrAudit({
+        dbA: supabase,
+        dbB: getSupabaseBClient(),
+        fix: req.body?.fix === true,
+        fixScope: String(req.body?.fix_scope || 'all'),
+      });
+      return res.status(200).json(result);
+    } catch (err) {
+      console.error('[portal-booking] audit-and-fix-all error:', err);
+      return res.status(500).json({ error: err.message || 'Audit failed' });
     }
   }
 

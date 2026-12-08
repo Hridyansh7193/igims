@@ -9,6 +9,7 @@ import {
 } from './_security.js';
 import { finalizeEventPayment } from './_finalizeEventPayment.js';
 import { finalizeBasicRegistration } from './_finalizeBasicRegistration.js';
+import { finalizeAccommodationBooking, isAccommodationOrderOrPayment } from './_finalizeAccommodation.js';
 import {
   verifyWebhookSignatureAnyAccount,
   getAccountCredentials,
@@ -118,9 +119,15 @@ export default async function handler(req, res) {
     }
     const orderLike = { id: pl.id, amount: pl.amount, amount_paid: pl.amount_paid, status: 'paid', notes: pl.notes || {} };
     try {
-      if (String(pl?.notes?.type || '').toLowerCase() === 'event') {
+      const plType = String(pl?.notes?.type || '').toLowerCase();
+      if (plType === 'event') {
         await finalizeEventPayment(targetDb, orderLike, plPayment.id);
         return res.status(200).json({ ok: true, mode: 'event' });
+      }
+      if (isAccommodationOrderOrPayment(plPayment, orderLike)) {
+        const dbA = createClient(SUPABASE_URL, serviceKey);
+        const accRes = await finalizeAccommodationBooking(dbA, { payment: plPayment, order: orderLike });
+        return res.status(200).json({ ok: true, mode: 'accommodation', alreadyRecorded: accRes.alreadyRecorded, bookingId: accRes.booking?.booking_id || null });
       }
       await finalizeBasicRegistration(targetDb, { payment: plPayment, order: orderLike, sendEmail: true });
       return res.status(200).json({ ok: true, mode: 'basic_registration' });
@@ -218,14 +225,34 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, mode: 'event' });
     }
 
-    // 2. Accommodation bookings are handled by accommodation flow (also catch legacy orders lacking notes.type)
-    if (
-      orderType === 'accommodation' ||
-      descLower.includes('accommodation') ||
-      descLower.includes('girls lodgings') ||
-      descLower.includes('boys hostel')
-    ) {
-      return res.status(200).json({ ignored: true, reason: 'accommodation handled separately' });
+    // 2. Accommodation bookings — always record idempotently in DB A
+    if (isAccommodationOrderOrPayment(payment, order)) {
+      if (payment?.status !== 'captured' && order?.status !== 'paid') {
+        return res.status(200).json({ ignored: true, reason: 'accommodation payment not captured' });
+      }
+      if (orderId) {
+        await updateOrderAccountStatus(db, orderId, 'PAID');
+      }
+      if (webhookAccount === 'B' && orderId) {
+        await recordAccountBPayment({
+          orderId,
+          paymentId,
+          userId: order?.notes?.user_id || payment?.notes?.user_id || null,
+          orderType: 'accommodation',
+          customerEmail: payment?.email || order?.notes?.email || null,
+          customerPhone: payment?.contact || null,
+          amountInr: Math.round((Number(payment?.amount || order?.amount) || 0) / 100),
+          paymentStatus: 'PAID',
+          metadata: { verified_via: 'webhook', event: evt.event },
+        });
+      }
+      const accRes = await finalizeAccommodationBooking(db, { payment, order });
+      return res.status(200).json({
+        ok: true,
+        mode: 'accommodation',
+        alreadyRecorded: accRes.alreadyRecorded,
+        bookingId: accRes.booking?.booking_id || null,
+      });
     }
 
     // 3. Basic Registration (explicit type='basic_registration' OR payment links / fallback BR orders)

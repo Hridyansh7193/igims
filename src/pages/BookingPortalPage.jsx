@@ -139,6 +139,16 @@ export default function BookingPortalPage({ setPage }) {
   const [syncMessage, setSyncMessage] = useState(null);
   const [syncError, setSyncError] = useState(null);
 
+  // Accommodation & BR/Ticket Audit State
+  const [accList, setAccList] = useState([]);
+  const [accSearch, setAccSearch] = useState('');
+  const [accGenderFilter, setAccGenderFilter] = useState('ALL');
+  const [auditData, setAuditData] = useState(null);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditFixing, setAuditFixing] = useState(false);
+  const [auditError, setAuditError] = useState(null);
+  const [auditMessage, setAuditMessage] = useState(null);
+
   // Calculate Group Offer and Pricing
   const totalDelegates = regType === 'SINGLE' ? 1 : Math.max(1, Number(groupSize) || 1);
   const groupOffer = regType === 'GROUP'
@@ -292,9 +302,88 @@ export default function BookingPortalPage({ setPage }) {
     }
   };
 
+  const fetchAccommodationsRoster = async () => {
+    if (!session?.token) return;
+    setAuditLoading(true);
+    setAuditError(null);
+    try {
+      const res = await fetch('/api/portal-booking', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-portal-token': session.token,
+        },
+        body: JSON.stringify({ action: 'list-accommodations' }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setAccList(data.accommodations || []);
+      } else {
+        setAuditError(data.error || 'Failed to load accommodations list.');
+      }
+    } catch (err) {
+      setAuditError(err.message);
+    } finally {
+      setAuditLoading(false);
+    }
+  };
+
+  const handleRunAuditAndFix = async ({ fix = false, fixScope = 'all' } = {}) => {
+    if (!session?.token) return;
+    if (fix) setAuditFixing(true);
+    else setAuditLoading(true);
+    setAuditError(null);
+    setAuditMessage(null);
+    try {
+      const res = await fetch('/api/portal-booking', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-portal-token': session.token,
+        },
+        body: JSON.stringify({
+          action: 'audit-and-fix-all',
+          fix,
+          fix_scope: fixScope,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setAuditError(data.error || 'Audit failed.');
+      } else {
+        setAuditData(data);
+        if (Array.isArray(data.accommodations)) {
+          setAccList(data.accommodations);
+        }
+        if (fix && data.fixActions) {
+          const fa = data.fixActions;
+          const parts = [
+            `Accommodations recovered: ${fa.accommodationsRecovered?.length || 0}`,
+            `Wrong BR tickets removed: ${fa.wrongBrTicketsRemoved?.length || 0}`,
+            `Missing BR payments recovered: ${fa.brRecovered?.length || 0}`,
+          ];
+          if (fa.reconciliationsRepaired > 0) parts.push(`Reconciliations repaired: ${fa.reconciliationsRepaired}`);
+          setAuditMessage(parts.join(' · '));
+        } else {
+          const s = data.summary || {};
+          setAuditMessage(
+            `Scanned ${s.razorpayCapturedCount || 0} Razorpay payments: ${s.totalAccommodationsInDb || 0} accommodations saved, ${s.missingAccommodationCount || 0} missing, ${s.wronglyIssuedBrCount || 0} wrongly issued BRs, ${s.missingBrCount || 0} missing BRs, ${s.countMismatchBrCount || 0} count mismatches.`
+          );
+        }
+      }
+    } catch (err) {
+      setAuditError(err.message);
+    } finally {
+      setAuditLoading(false);
+      setAuditFixing(false);
+    }
+  };
+
   useEffect(() => {
     if (activeTab === 'history') {
       fetchHistory();
+    } else if (activeTab === 'accommodation') {
+      fetchAccommodationsRoster();
     }
   }, [activeTab]);
 
@@ -1364,6 +1453,25 @@ export default function BookingPortalPage({ setPage }) {
               }}
             >
               <ShieldCheck size={14} /> Verify & Resend Pass
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('accommodation')}
+              style={{
+                padding: '6px 14px',
+                borderRadius: 8,
+                border: 'none',
+                background: activeTab === 'accommodation' ? 'var(--crx-gold, #D4AF37)' : 'transparent',
+                color: activeTab === 'accommodation' ? '#070204' : '#fff',
+                fontWeight: 700,
+                fontSize: 12,
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 5,
+              }}
+            >
+              <Users size={14} /> Accommodation &amp; Audit
             </button>
           </div>
 
@@ -2751,6 +2859,311 @@ export default function BookingPortalPage({ setPage }) {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* ----------------- TAB: ACCOMMODATION ROSTER & BR AUDIT ----------------- */}
+      {activeTab === 'accommodation' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+          {/* Header & Controls */}
+          <div
+            style={{
+              background: 'linear-gradient(145deg, rgba(24, 7, 13, 0.95) 0%, rgba(12, 4, 7, 0.98) 100%)',
+              border: '1px solid rgba(212, 175, 55, 0.25)',
+              borderRadius: 20,
+              padding: 24,
+              boxShadow: '0 12px 40px rgba(0,0,0,0.6)',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
+              <div>
+                <h2 className="crx-display" style={{ fontSize: 18, color: '#fff', margin: 0 }}>
+                  ACCOMMODATION ROSTER &amp; BR/TICKET AUDIT
+                </h2>
+                <p style={{ fontSize: 12, color: 'var(--muted)', margin: '4px 0 0' }}>
+                  View all hostel residents (DB + missing Razorpay A/B payments) and audit whether BRs &amp; QR tickets match Razorpay.
+                </p>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  disabled={auditLoading || auditFixing}
+                  onClick={() => handleRunAuditAndFix({ fix: false })}
+                  className="crx-btn gold"
+                  style={{ fontSize: 11.5, padding: '9px 14px', fontWeight: 700 }}
+                >
+                  <RefreshCw size={13} className={auditLoading ? 'spin' : ''} />
+                  {auditLoading ? 'SCANNING RAZORPAY & DB...' : 'SCAN & MATCH RAZORPAY (A+B)'}
+                </button>
+                <button
+                  type="button"
+                  disabled={auditLoading || auditFixing}
+                  onClick={() => handleRunAuditAndFix({ fix: true, fixScope: 'accommodations' })}
+                  className="crx-btn"
+                  style={{ fontSize: 11.5, padding: '9px 14px', fontWeight: 700, border: '1px solid rgba(34,197,94,0.45)', color: '#86efac' }}
+                >
+                  {auditFixing ? 'RECOVERING...' : 'RECOVER MISSING ACCOMMODATIONS'}
+                </button>
+                <button
+                  type="button"
+                  disabled={auditLoading || auditFixing}
+                  onClick={() => handleRunAuditAndFix({ fix: true, fixScope: 'all' })}
+                  className="crx-btn"
+                  style={{ fontSize: 11.5, padding: '9px 14px', fontWeight: 700, border: '1px solid rgba(239,68,68,0.5)', color: '#fca5a5' }}
+                >
+                  {auditFixing ? 'FIXING...' : 'FIX ALL BR MISMATCHES & RECOVER'}
+                </button>
+              </div>
+            </div>
+
+            {auditError && (
+              <div style={{ padding: '10px 14px', borderRadius: 10, background: 'rgba(239,68,68,0.14)', border: '1px solid rgba(239,68,68,0.4)', color: '#fca5a5', fontSize: 12, marginBottom: 14 }}>
+                {auditError}
+              </div>
+            )}
+            {auditMessage && (
+              <div style={{ padding: '10px 14px', borderRadius: 10, background: 'rgba(34,197,94,0.14)', border: '1px solid rgba(34,197,94,0.4)', color: '#86efac', fontSize: 12, marginBottom: 14 }}>
+                {auditMessage}
+              </div>
+            )}
+
+            {/* Summary KPI Grid */}
+            {(() => {
+              const missingAccList = auditData?.mismatches?.missingAccommodations || [];
+              const mergedRows = [
+                ...missingAccList.map((m) => ({
+                  booking_id: 'PENDING SYNC',
+                  full_name: m.name || m.email || 'Razorpay Resident',
+                  email: m.email || '',
+                  phone: m.phone || '',
+                  college: '',
+                  gender: m.gender || 'BOYS',
+                  selected_dates: m.description || '-',
+                  amount_inr: m.amount_inr,
+                  razorpay_payment_id: m.payment_id,
+                  razorpay_order_id: m.order_id,
+                  _missingFromDb: true,
+                  _account: m.account,
+                  created_at: m.created_at,
+                })),
+                ...accList,
+              ];
+              const boysCount = mergedRows.filter((r) => String(r.gender || '').toUpperCase() !== 'GIRLS').length;
+              const girlsCount = mergedRows.filter((r) => String(r.gender || '').toUpperCase() === 'GIRLS').length;
+              const s = auditData?.summary;
+
+              return (
+                <>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12, marginBottom: 18 }}>
+                    <div style={{ background: 'rgba(0,0,0,0.45)', border: '1px solid rgba(212,175,55,0.25)', borderRadius: 12, padding: 14 }}>
+                      <span style={{ fontSize: 10, color: 'var(--muted)', textTransform: 'uppercase' }}>Total Accommodation Opted</span>
+                      <div style={{ fontSize: 22, fontWeight: 800, color: '#fff', marginTop: 4 }}>{mergedRows.length}</div>
+                      <span style={{ fontSize: 10.5, color: 'var(--crx-gold, #D4AF37)' }}>
+                        Boys: {boysCount} · Girls: {girlsCount}
+                      </span>
+                    </div>
+                    <div style={{ background: 'rgba(0,0,0,0.45)', border: '1px solid rgba(245,158,11,0.3)', borderRadius: 12, padding: 14 }}>
+                      <span style={{ fontSize: 10, color: '#fde68a', textTransform: 'uppercase' }}>Missing From DB</span>
+                      <div style={{ fontSize: 22, fontWeight: 800, color: missingAccList.length > 0 ? '#f59e0b' : '#22c55e', marginTop: 4 }}>
+                        {s ? s.missingAccommodationCount : '?'}
+                      </div>
+                      <span style={{ fontSize: 10.5, color: 'var(--muted)' }}>Click Scan &amp; Match</span>
+                    </div>
+                    <div style={{ background: 'rgba(0,0,0,0.45)', border: '1px solid rgba(34,197,94,0.25)', borderRadius: 12, padding: 14 }}>
+                      <span style={{ fontSize: 10, color: '#86efac', textTransform: 'uppercase' }}>Valid Matched BRs</span>
+                      <div style={{ fontSize: 22, fontWeight: 800, color: '#22c55e', marginTop: 4 }}>
+                        {s ? s.matchedBrCount : '-'}
+                      </div>
+                      <span style={{ fontSize: 10.5, color: 'var(--muted)' }}>
+                        {s ? `Total BR tickets: ${s.totalBrTicketsInDb}` : 'Run Scan'}
+                      </span>
+                    </div>
+                    <div style={{ background: 'rgba(0,0,0,0.45)', border: '1px solid rgba(239,68,68,0.3)', borderRadius: 12, padding: 14 }}>
+                      <span style={{ fontSize: 10, color: '#fca5a5', textTransform: 'uppercase' }}>BR / Ticket Mismatches</span>
+                      <div style={{ fontSize: 22, fontWeight: 800, color: '#f87171', marginTop: 4 }}>
+                        {s ? (s.wronglyIssuedBrCount + s.missingBrCount + s.countMismatchBrCount) : '-'}
+                      </div>
+                      <span style={{ fontSize: 10.5, color: 'var(--muted)' }}>
+                        {s ? `Wrong: ${s.wronglyIssuedBrCount} · Missing: ${s.missingBrCount}` : 'Run Scan'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Mismatch Details (if scanned & any issues found) */}
+                  {auditData && (
+                    (auditData.mismatches?.wronglyIssuedBr?.length > 0 ||
+                      auditData.mismatches?.missingBr?.length > 0 ||
+                      auditData.mismatches?.countMismatchBr?.length > 0 ||
+                      auditData.fixActions?.accommodationsFailed?.length > 0) && (
+                      <div style={{ marginBottom: 18, padding: 14, borderRadius: 12, background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.3)' }}>
+                        <div style={{ fontSize: 12, fontWeight: 700, color: '#fca5a5', marginBottom: 8 }}>
+                          DETECTED MISMATCHES &amp; RECOVERY DETAILS
+                        </div>
+                        {auditData.mismatches?.wronglyIssuedBr?.map((w) => (
+                          <div key={w.payment_id} style={{ fontSize: 11.5, color: '#fff', marginBottom: 4 }}>
+                            &bull; <strong style={{ color: '#f87171' }}>{w.reason}</strong>: <code>{w.payment_id}</code> (₹{w.amount_inr}, {w.email}) &rarr; Tickets: {w.tickets.map((t) => t.ticket_number).join(', ')}
+                          </div>
+                        ))}
+                        {auditData.mismatches?.missingBr?.map((m) => (
+                          <div key={m.payment_id} style={{ fontSize: 11.5, color: '#fff', marginBottom: 4 }}>
+                            &bull; <strong style={{ color: '#fbbf24' }}>MISSING BR TICKET</strong>: <code>{m.payment_id}</code> (Acct {m.account}, ₹{m.amount_inr}, {m.email}, expected {m.expected_tickets})
+                          </div>
+                        ))}
+                        {auditData.mismatches?.countMismatchBr?.map((c) => (
+                          <div key={c.payment_id} style={{ fontSize: 11.5, color: '#fff', marginBottom: 4 }}>
+                            &bull; <strong style={{ color: '#fde68a' }}>COUNT MISMATCH</strong>: <code>{c.payment_id}</code> ({c.email}) — Expected {c.expected_tickets}, Issued {c.issued_tickets} ({c.ticket_numbers.join(', ')})
+                          </div>
+                        ))}
+                        {auditData.fixActions?.accommodationsFailed?.map((f) => (
+                          <div key={f.payment_id} style={{ fontSize: 11.5, color: '#fca5a5', marginBottom: 4 }}>
+                            &bull; <strong>Accomm link notice</strong>: <code>{f.payment_id}</code> ({f.email}) — {f.error}
+                          </div>
+                        ))}
+                      </div>
+                    )
+                  )}
+
+                  {/* Search & Filter Toolbar */}
+                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 14, alignItems: 'center' }}>
+                    <input
+                      type="text"
+                      value={accSearch}
+                      onChange={(e) => setAccSearch(e.target.value)}
+                      placeholder="Filter residents by name, email, phone, college, payment ID..."
+                      style={{ flex: 1, minWidth: 220, padding: '9px 12px', borderRadius: 8, background: 'rgba(0,0,0,0.6)', border: '1px solid rgba(255,255,255,0.18)', color: '#fff', fontSize: 12, outline: 'none' }}
+                    />
+                    {['ALL', 'BOYS', 'GIRLS'].map((g) => (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => setAccGenderFilter(g)}
+                        style={{
+                          padding: '8px 12px',
+                          borderRadius: 8,
+                          fontSize: 11,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          background: accGenderFilter === g ? 'var(--crx-gold, #D4AF37)' : 'rgba(0,0,0,0.5)',
+                          color: accGenderFilter === g ? '#070204' : '#fff',
+                          border: '1px solid rgba(255,255,255,0.15)',
+                        }}
+                      >
+                        {g}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const headers = ['Booking ID', 'Name', 'Email', 'Phone', 'College', 'Hostel', 'Dates', 'Amount INR', 'Payment ID', 'Status'];
+                        const escapeCsv = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+                        const rows = mergedRows.map((r) => [
+                          r.booking_id,
+                          r.full_name,
+                          r.email,
+                          r.phone,
+                          r.college,
+                          r.gender,
+                          Array.isArray(r.selected_dates) ? r.selected_dates.join(' | ') : r.selected_dates,
+                          r.amount_inr,
+                          r.razorpay_payment_id,
+                          r._missingFromDb ? 'UNSYNCED RAZORPAY' : (r.status || 'CONFIRMED'),
+                        ]);
+                        const csv = [headers, ...rows].map((row) => row.map(escapeCsv).join(',')).join('\n');
+                        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `Cerebrexia26-Accommodation-Roster-${new Date().toISOString().slice(0, 10)}.csv`;
+                        document.body.appendChild(a);
+                        a.click();
+                        document.body.removeChild(a);
+                        URL.revokeObjectURL(url);
+                      }}
+                      className="crx-btn"
+                      style={{ fontSize: 11, padding: '8px 12px' }}
+                    >
+                      <Download size={12} /> CSV
+                    </button>
+                  </div>
+
+                  {/* Residents Table */}
+                  {(() => {
+                    const q = accSearch.trim().toLowerCase();
+                    const filteredAcc = mergedRows.filter((r) => {
+                      const g = String(r.gender || 'BOYS').toUpperCase();
+                      if (accGenderFilter !== 'ALL' && g !== accGenderFilter) return false;
+                      if (!q) return true;
+                      return (
+                        String(r.full_name || '').toLowerCase().includes(q) ||
+                        String(r.email || '').toLowerCase().includes(q) ||
+                        String(r.phone || '').toLowerCase().includes(q) ||
+                        String(r.college || '').toLowerCase().includes(q) ||
+                        String(r.booking_id || '').toLowerCase().includes(q) ||
+                        String(r.razorpay_payment_id || '').toLowerCase().includes(q)
+                      );
+                    });
+
+                    if (filteredAcc.length === 0) {
+                      return (
+                        <div style={{ padding: 30, textAlign: 'center', color: 'var(--muted)', fontSize: 13 }}>
+                          {auditLoading ? 'Loading accommodation roster...' : 'No accommodation bookings match your filter.'}
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div style={{ overflowX: 'auto' }}>
+                        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                          <thead>
+                            <tr style={{ borderBottom: '1px solid rgba(212,175,55,0.25)', color: 'var(--crx-gold, #D4AF37)', textAlign: 'left' }}>
+                              <th style={{ padding: '8px 10px' }}>Resident</th>
+                              <th style={{ padding: '8px 10px' }}>Contact &amp; College</th>
+                              <th style={{ padding: '8px 10px' }}>Stay</th>
+                              <th style={{ padding: '8px 10px' }}>Dates</th>
+                              <th style={{ padding: '8px 10px' }}>Paid</th>
+                              <th style={{ padding: '8px 10px' }}>Payment Ref / Booking</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {filteredAcc.map((r, idx) => (
+                              <tr key={`${r.razorpay_payment_id || r.booking_id}_${idx}`} style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
+                                <td style={{ padding: '10px', color: '#fff' }}>
+                                  <div style={{ fontWeight: 700 }}>{r.full_name}</div>
+                                  <div style={{ fontSize: 11, color: 'var(--muted)' }}>{r.email}</div>
+                                </td>
+                                <td style={{ padding: '10px', color: 'var(--cream)' }}>
+                                  <div>{r.phone || '-'}</div>
+                                  <div style={{ fontSize: 11, color: 'var(--muted)' }}>{r.college || '-'}</div>
+                                </td>
+                                <td style={{ padding: '10px' }}>
+                                  <span style={{ padding: '3px 8px', borderRadius: 6, fontSize: 10.5, fontWeight: 700, background: r.gender === 'GIRLS' ? 'rgba(244,114,182,0.15)' : 'rgba(96,165,250,0.15)', color: r.gender === 'GIRLS' ? '#f472b6' : '#60a5fa' }}>
+                                    {r.gender === 'GIRLS' ? 'GIRLS' : 'BOYS'}
+                                  </span>
+                                </td>
+                                <td style={{ padding: '10px', color: '#fff' }}>
+                                  {Array.isArray(r.selected_dates) ? r.selected_dates.join(', ') : (r.selected_dates || '-')}
+                                </td>
+                                <td style={{ padding: '10px', color: '#86efac', fontWeight: 700 }}>
+                                  ₹{r.amount_inr}
+                                </td>
+                                <td style={{ padding: '10px', fontFamily: 'monospace', fontSize: 11 }}>
+                                  <div style={{ color: 'var(--crx-gold, #D4AF37)' }}>{r.booking_id}</div>
+                                  <div style={{ color: r._missingFromDb ? '#fbbf24' : 'var(--muted)' }}>
+                                    {r.razorpay_payment_id || '-'}
+                                    {r._missingFromDb && ` (Missing DB · Acct ${r._account || '?'})`}
+                                  </div>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    );
+                  })()}
+                </>
+              );
+            })()}
+          </div>
         </div>
       )}
 

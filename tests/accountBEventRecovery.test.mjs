@@ -6,6 +6,11 @@ import { finalizeEventPayment } from '../api/_finalizeEventPayment.js';
 import { validateAccountBEventForm } from '../api/create-event-order.js';
 import { createTicketNumber, callFinalizeBrAtomicWithRetry } from '../api/_finalizeBasicRegistration.js';
 import { assertSafeDatabaseMutation } from '../api/_security.js';
+import {
+  isAccommodationOrderOrPayment,
+  extractAccommodationDates,
+  finalizeAccommodationBooking,
+} from '../api/_finalizeAccommodation.js';
 
 function createMockDb({ pendingRow = null, failResponsesUpsert = false } = {}) {
   const state = {
@@ -387,4 +392,172 @@ test('callFinalizeBrAtomicWithRetry retries on tickets_qr_token_key and regenera
   assert.equal(calls, 2);
   assert.equal(res.tickets[0].ticket_number, 'CRX26-BR-22222222');
   assert.equal(res.tickets[0].qr_token, 'CRX26_NEW_TOKEN');
+});
+
+test('isAccommodationOrderOrPayment and extractAccommodationDates detect accommodation payments accurately', () => {
+  assert.equal(isAccommodationOrderOrPayment({ notes: { type: 'accommodation' } }), true);
+  assert.equal(
+    isAccommodationOrderOrPayment({ description: "Cerebrexia '26 | Accommodation (Girls Lodgings · 2 Days: 18 Dec, 19 Dec)" }),
+    true
+  );
+  assert.equal(isAccommodationOrderOrPayment({ notes: { type: 'basic_registration' } }), false);
+  assert.equal(isAccommodationOrderOrPayment({ notes: { type: 'event' } }), false);
+
+  assert.deepEqual(
+    extractAccommodationDates({
+      description: "Cerebrexia '26 | Accommodation (Boys Hostel · 2 Days: 17 Dec, 20 Dec)",
+    }, null, 2),
+    ['17 Dec', '20 Dec']
+  );
+  assert.deepEqual(
+    extractAccommodationDates({ notes: { selected_dates: '18 Dec, 19 Dec' } }, null, 2),
+    ['18 Dec', '19 Dec']
+  );
+});
+
+test('finalizeAccommodationBooking idempotently saves confirmed booking without duplicates', async () => {
+  const savedRows = [];
+  const mockDbA = {
+    supabaseUrl: 'https://exampleproj.supabase.co',
+    from(table) {
+      assert.equal(table, 'accommodation_bookings');
+      return {
+        select() { return this; },
+        eq(_col, val) {
+          this._val = val;
+          return this;
+        },
+        async maybeSingle() {
+          return { data: savedRows.find((r) => r.razorpay_payment_id === this._val || r.booking_id === this._val) || null, error: null };
+        },
+        upsert(record) {
+          savedRows.push(record);
+          return {
+            select() { return this; },
+            async maybeSingle() { return { data: record, error: null }; },
+          };
+        },
+      };
+    },
+  };
+
+  const pay = {
+    id: 'pay_acc_123',
+    order_id: 'plink_acc_123',
+    amount: 30000,
+    email: 'guest@example.com',
+    contact: '+919999988888',
+    description: "Cerebrexia '26 | Accommodation (Girls Lodgings · 2 Days: 17 Dec, 18 Dec)",
+    notes: {
+      type: 'accommodation',
+      user_id: '11111111-1111-4111-8111-111111111111',
+      gender: 'GIRLS',
+      num_days: '2',
+      name: 'Riya Verma',
+      college: 'IGIMS Patna',
+    },
+  };
+
+  const first = await finalizeAccommodationBooking(mockDbA, { payment: pay });
+  assert.equal(first.alreadyRecorded, false);
+  assert.equal(first.booking.gender, 'GIRLS');
+  assert.deepEqual(first.booking.selected_dates, ['17 Dec', '18 Dec']);
+  assert.equal(first.booking.amount_inr, 300);
+
+  const second = await finalizeAccommodationBooking(mockDbA, { payment: pay });
+  assert.equal(second.alreadyRecorded, true);
+  assert.equal(savedRows.length, 1);
+});
+
+test('razorpay-webhook payment_link.paid routes accommodation payments to accommodation_bookings instead of BR', async () => {
+  const prevSecretB = process.env.RAZORPAY_B_WEBHOOK_SECRET;
+  const prevKeyIdB = process.env.RAZORPAY_B_KEY_ID;
+  const prevKeySecB = process.env.RAZORPAY_B_KEY_SECRET;
+  const prevSupaUrl = process.env.SUPABASE_URL;
+  const prevSupaKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const prevSupaBUrl = process.env.SUPABASE_B_URL;
+  const prevSupaBKey = process.env.SUPABASE_B_SERVICE_ROLE_KEY;
+  const prevFetch = globalThis.fetch;
+
+  const restCalls = [];
+  try {
+    process.env.RAZORPAY_B_WEBHOOK_SECRET = 'secret_b_acc_test';
+    process.env.RAZORPAY_B_KEY_ID = 'rzp_test_dummy';
+    process.env.RAZORPAY_B_KEY_SECRET = 'rzp_secret_dummy';
+    process.env.SUPABASE_URL = 'https://exampleproj.supabase.co';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.dummy_signature_123456';
+    process.env.SUPABASE_B_URL = 'https://exampleprojb.supabase.co';
+    process.env.SUPABASE_B_SERVICE_ROLE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.dummy_signature_b_123456';
+
+    const { default: webhookHandler } = await import(`../api/razorpay-webhook.js?acc_test=${Date.now()}`);
+
+    globalThis.fetch = async (url, opts) => {
+      const urlStr = String(url);
+      restCalls.push({ url: urlStr, method: opts?.method || 'GET' });
+      if (urlStr.includes('/rest/v1/accommodation_bookings') && (opts?.method === 'POST' || opts?.method === 'PATCH')) {
+        return new Response(JSON.stringify({ booking_id: 'CRX26-ACC-TEST12', status: 'CONFIRMED' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (urlStr.includes('/rest/v1/accommodation_bookings')) {
+        return new Response('null', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+
+    const rawBody = JSON.stringify({
+      event: 'payment_link.paid',
+      payload: {
+        payment_link: {
+          entity: {
+            id: 'plink_acc_999',
+            status: 'paid',
+            currency: 'INR',
+            amount: 45000,
+            amount_paid: 45000,
+            notes: {
+              type: 'accommodation',
+              user_id: '22222222-2222-4222-8222-222222222222',
+              gender: 'BOYS',
+              num_days: '3',
+              selected_dates: '17 Dec, 18 Dec, 19 Dec',
+            },
+          },
+        },
+        payment: {
+          entity: { id: 'pay_acc_999', email: 'acc@example.com', amount: 45000, status: 'captured' },
+        },
+      },
+    });
+    const sig = crypto.createHmac('sha256', 'secret_b_acc_test').update(rawBody).digest('hex');
+
+    const req = {
+      method: 'POST',
+      headers: { 'x-razorpay-signature': sig },
+      async *[Symbol.asyncIterator]() { yield Buffer.from(rawBody); },
+    };
+    const res = {
+      statusCode: 200,
+      body: null,
+      status(code) { this.statusCode = code; return this; },
+      json(payload) { this.body = payload; return this; },
+    };
+
+    await webhookHandler(req, res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.mode, 'accommodation');
+    assert.equal(restCalls.some((c) => c.url.includes('/rest/v1/tickets')), false);
+    assert.equal(restCalls.some((c) => c.url.includes('/rpc/finalize_br_atomic')), false);
+    assert.equal(restCalls.some((c) => c.url.includes('/rest/v1/accommodation_bookings')), true);
+  } finally {
+    process.env.RAZORPAY_B_WEBHOOK_SECRET = prevSecretB;
+    process.env.RAZORPAY_B_KEY_ID = prevKeyIdB;
+    process.env.RAZORPAY_B_KEY_SECRET = prevKeySecB;
+    process.env.SUPABASE_URL = prevSupaUrl;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = prevSupaKey;
+    process.env.SUPABASE_B_URL = prevSupaBUrl;
+    process.env.SUPABASE_B_SERVICE_ROLE_KEY = prevSupaBKey;
+    globalThis.fetch = prevFetch;
+  }
 });

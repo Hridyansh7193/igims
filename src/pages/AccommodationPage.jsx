@@ -422,6 +422,42 @@ export default function AccommodationPage() {
                     </button>
                   </div>
                 </div>
+
+                {confirmedBookings.length > 1 && (
+                  <div style={{ marginTop: 22, paddingTop: 18, borderTop: '1px solid rgba(255,255,255,0.1)' }}>
+                    <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 1, textTransform: 'uppercase', color: 'var(--gold)', marginBottom: 10 }}>
+                      ALL CONFIRMED ACCOMMODATION PASSES ({confirmedBookings.length})
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: narrow ? '1fr' : '1fr 1fr', gap: 10 }}>
+                      {confirmedBookings.slice(1).map((b) => (
+                        <div
+                          key={b.booking_id}
+                          style={{
+                            padding: '12px 14px',
+                            borderRadius: 10,
+                            background: 'rgba(0,0,0,0.45)',
+                            border: '1px solid rgba(255,255,255,0.1)',
+                            fontSize: 12,
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                            <strong style={{ color: 'var(--gold)', fontFamily: 'monospace' }}>{b.booking_id}</strong>
+                            <span style={{ color: '#86efac', fontWeight: 700 }}>₹{b.amount_inr}</span>
+                          </div>
+                          <div style={{ color: '#fff' }}>
+                            {b.gender === 'GIRLS' ? 'Girls Lodgings' : 'Boys Hostel'} ·{' '}
+                            {Array.isArray(b.selected_dates) ? b.selected_dates.join(', ') : b.selected_dates}
+                          </div>
+                          {b.razorpay_payment_id && (
+                            <div style={{ color: 'var(--muted)', fontSize: 11, fontFamily: 'monospace', marginTop: 3 }}>
+                              {b.razorpay_payment_id}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               /* ── DATE SELECTION & PAYMENT FORM ───────────────────────────── */

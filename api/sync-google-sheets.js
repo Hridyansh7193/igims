@@ -122,6 +122,7 @@ export default async function handler(req, res) {
       let cultural = [];
       let formResponses = [];
       let tickets = [];
+      let accommodations = [];
 
       // Try RPC first (bypasses RLS safely if function created in Supabase)
       const { data: rpcData, error: rpcErr } = await supabase.rpc('get_all_fest_data_for_sheets');
@@ -132,15 +133,21 @@ export default async function handler(req, res) {
         cultural = rpcData.cultural_registrations || [];
         formResponses = rpcData.event_form_responses || [];
         tickets = rpcData.tickets || [];
+        const { data: accData } = await supabase
+          .from('accommodation_bookings')
+          .select('*')
+          .order('created_at', { ascending: false });
+        accommodations = accData || [];
       } else {
         // Fallback to direct table queries
-        const [pRes, brRes, sRes, cRes, efrRes, tktRes] = await Promise.all([
+        const [pRes, brRes, sRes, cRes, efrRes, tktRes, accRes] = await Promise.all([
           supabase.from('participants').select('*'),
           supabase.from('basic_registrations').select('*'),
           supabase.from('sports_registrations').select('*'),
           supabase.from('cultural_registrations').select('*'),
           supabase.from('event_form_responses').select('*'),
           supabase.from('tickets').select('*'),
+          supabase.from('accommodation_bookings').select('*').order('created_at', { ascending: false }),
         ]);
 
         participants = pRes.data || [];
@@ -149,6 +156,7 @@ export default async function handler(req, res) {
         cultural = cRes.data || [];
         formResponses = efrRes.data || [];
         tickets = tktRes.data || [];
+        accommodations = accRes.data || [];
       }
 
       // Map participant IDs & emails for fast lookup
@@ -242,6 +250,7 @@ export default async function handler(req, res) {
         basicRegistrations: formattedBR,
         sportsRegistrations: formattedSports,
         culturalRegistrations: formattedCultural,
+        accommodationBookings: accommodations,
       };
 
       const gResp = await fetch(targetUrl, {
@@ -253,12 +262,13 @@ export default async function handler(req, res) {
       const gResult = await gResp.json();
       return res.status(200).json({
         success: true,
-        message: 'All 4 Google Sheets synchronized successfully!',
+        message: 'All Google Sheets synced successfully (including accommodations)!',
         stats: {
           participants: formattedParticipants.length,
           basicRegistrations: formattedBR.length,
           sportsRegistrations: formattedSports.length,
           culturalRegistrations: formattedCultural.length,
+          accommodationBookings: accommodations.length,
         },
         googleResult: gResult,
       });

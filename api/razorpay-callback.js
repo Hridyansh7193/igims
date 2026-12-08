@@ -15,6 +15,7 @@ import {
 } from './_razorpayRotation.js';
 import { finalizeEventPayment } from './_finalizeEventPayment.js';
 import { finalizeBasicRegistration } from './_finalizeBasicRegistration.js';
+import { finalizeAccommodationBooking } from './_finalizeAccommodation.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
 
@@ -119,6 +120,7 @@ export default async function handler(req, res) {
         return redirectWith(`/events?payment_status=success&order_id=${encodeURIComponent(linkId)}`);
       }
       if (orderType === 'accommodation') {
+        await finalizeAccommodationBooking(db, { payment, order: orderLike });
         return redirectWith(`/accommodation?payment_status=success&order_id=${encodeURIComponent(linkId)}`);
       }
       await finalizeBasicRegistration(dbB, { payment, order: orderLike, sendEmail: true });
@@ -231,6 +233,7 @@ export default async function handler(req, res) {
     }
 
     if (orderType === 'accommodation') {
+      await finalizeAccommodationBooking(db, { payment, order });
       return redirectWith(`/accommodation?payment_status=success&order_id=${encodeURIComponent(razorpay_order_id)}`);
     }
 
