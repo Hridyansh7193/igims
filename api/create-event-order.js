@@ -10,6 +10,7 @@ import {
 } from './_security.js';
 import {
   getSupabaseAClient,
+  getSupabaseBClient,
   allocateRotationAccount,
   getAccountCredentials,
   recordOrderAccountMapping,
@@ -142,17 +143,10 @@ export default async function handler(req, res) {
         callbackUrl,
       });
 
-      const mapRes = await recordOrderAccountMapping(dbA, {
-        orderId: link.payment_link_id,
-        account: 'B',
-        rotationIndex,
-        orderType: 'event',
-        amountInr: fee.amount,
-        userId: user.id,
-        status: 'CREATED',
-      });
-      if (!mapRes.ok) {
-        return res.status(500).json({ error: 'Failed to persist Payment Link mapping.' });
+      const dbB = getSupabaseBClient();
+      if (!dbB) {
+        await cancelAccountBPaymentLink(link.payment_link_id);
+        return res.status(500).json({ error: 'Server configuration error: Database B is not configured.' });
       }
 
       await recordAccountBPayment({
@@ -172,11 +166,7 @@ export default async function handler(req, res) {
         },
       });
 
-      if (!SERVICE_KEY) {
-        await cancelAccountBPaymentLink(link.payment_link_id);
-        return res.status(500).json({ error: 'Server configuration error: cannot persist pending event registration.' });
-      }
-      const { error: insErr } = await createClient(SUPABASE_URL, SERVICE_KEY).from('event_payments').insert({
+      const { error: insErr } = await dbB.from('event_payments').insert({
         user_id: user.id,
         event_name: String(eventName || '').slice(0, 100) || null,
         form_slug: safeSlug,

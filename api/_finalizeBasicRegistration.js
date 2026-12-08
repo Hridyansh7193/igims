@@ -123,7 +123,7 @@ export async function finalizeBasicRegistration(
   db,
   { payment, order = null, userIdHint = null, brPayload = null, sendEmail = true, authUserEmailMap = null, transporter = null }
 ) {
-  assertSafeDatabaseMutation(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL);
+  assertSafeDatabaseMutation(db?.supabaseUrl || process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL);
 
   const paymentId = String(payment?.id || '').trim();
   if (!paymentId) {

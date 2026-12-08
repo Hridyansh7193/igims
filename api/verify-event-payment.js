@@ -18,6 +18,7 @@ import {
   isAccountBConfigured,
   updateOrderAccountStatus,
   recordAccountBPayment,
+  getSupabaseBClient,
 } from './_razorpayRotation.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
@@ -38,10 +39,10 @@ const SERVICE_KEY =
  *   3. Manual BR payment ID verification/recovery by logged-in attendee (action: 'verify-br-payment-id')
  */
 export default async function handler(req, res) {
-  setSecureCorsHeaders(req, res, 'POST, OPTIONS');
+  setSecureCorsHeaders(req, res, 'GET, POST, OPTIONS');
   if (req.method === 'OPTIONS') return res.status(200).end();
-  if (req.method !== 'POST') {
-    res.setHeader('Allow', 'POST');
+  if (req.method !== 'POST' && req.method !== 'GET') {
+    res.setHeader('Allow', 'GET, POST');
     return res.status(405).json({ error: 'Method Not Allowed' });
   }
 
@@ -59,6 +60,41 @@ export default async function handler(req, res) {
   const { data: userData, error: authErr } = await authClient.auth.getUser(token);
   const user = userData?.user;
   if (authErr || !user) return res.status(401).json({ error: 'Session expired. Please sign in again.' });
+
+  if (req.method === 'GET' && req.query?.action === 'dashboard') {
+    const dbA = createClient(SUPABASE_URL, SERVICE_KEY || SUPABASE_ANON);
+    const dbB = getSupabaseBClient();
+    const fetchUserTables = async (client, sourceDb) => {
+      if (!client) return { participants: [], basicRegistrations: [], sports: [], cultural: [], responses: [], tickets: [] };
+      const [p, br, sp, cu, ef, tk] = await Promise.all([
+        client.from('participants').select('*').eq('user_id', user.id),
+        client.from('basic_registrations').select('*').eq('user_id', user.id),
+        client.from('sports_registrations').select('*').eq('user_id', user.id),
+        client.from('cultural_registrations').select('*').eq('user_id', user.id),
+        client.from('event_form_responses').select('*').eq('user_id', user.id),
+        client.from('tickets').select('*').eq('user_id', user.id),
+      ]);
+      const tag = (rows) => (rows || []).map((r) => ({ ...r, source_db: sourceDb }));
+      return {
+        participants: tag(p.data),
+        basicRegistrations: tag(br.data),
+        sports: tag(sp.data),
+        cultural: tag(cu.data),
+        responses: tag(ef.data),
+        tickets: tag(tk.data),
+      };
+    };
+    const [resA, resB] = await Promise.all([fetchUserTables(dbA, 'A'), fetchUserTables(dbB, 'B')]);
+    return res.status(200).json({
+      ok: true,
+      participants: [...resA.participants, ...resB.participants],
+      basicRegistrations: [...resA.basicRegistrations, ...resB.basicRegistrations],
+      sportsRegistrations: [...resA.sports, ...resB.sports],
+      culturalRegistrations: [...resA.cultural, ...resB.cultural],
+      eventFormResponses: [...resA.responses, ...resB.responses],
+      tickets: [...resA.tickets, ...resB.tickets],
+    });
+  }
 
   if (!isPaymentsEnabled()) {
     return res.status(403).json({ error: 'Payments are disabled on this deployment (PAYMENTS_ENABLED=false).' });

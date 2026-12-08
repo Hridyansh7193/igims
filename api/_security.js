@@ -70,7 +70,13 @@ export function isProductionDeployment() {
  */
 export function isProductionSupabaseUrl(url) {
   if (!url || typeof url !== 'string') return false;
-  return url.toLowerCase().includes('dgkubrwfrwcfpkgjoxmu');
+  const lower = url.toLowerCase();
+  if (lower.includes('dgkubrwfrwcfpkgjoxmu') || lower.includes('ftkyojbuacxsxoiynpam')) return true;
+  const prodBRef = String(process.env.SUPABASE_B_PROD_REF || '').trim().toLowerCase();
+  if (prodBRef && lower.includes(prodBRef)) return true;
+  const prodBUrl = String(process.env.SUPABASE_B_PROD_URL || '').trim().toLowerCase();
+  if (prodBUrl && lower.startsWith(prodBUrl)) return true;
+  return false;
 }
 
 /**

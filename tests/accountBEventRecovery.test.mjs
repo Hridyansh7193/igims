@@ -5,6 +5,7 @@ import { getSupabaseBClient, verifyWebhookSignatureAnyAccount } from '../api/_ra
 import { finalizeEventPayment } from '../api/_finalizeEventPayment.js';
 import { validateAccountBEventForm } from '../api/create-event-order.js';
 import { createTicketNumber, callFinalizeBrAtomicWithRetry } from '../api/_finalizeBasicRegistration.js';
+import { assertSafeDatabaseMutation } from '../api/_security.js';
 
 function createMockDb({ pendingRow = null, failResponsesUpsert = false } = {}) {
   const state = {
@@ -276,6 +277,8 @@ test('razorpay-webhook handler returns HTTP 500 { error: "Retry" } on lock conte
     process.env.RAZORPAY_B_KEY_SECRET = 'rzp_secret_dummy';
     process.env.SUPABASE_URL = 'https://exampleproj.supabase.co';
     process.env.SUPABASE_SERVICE_ROLE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.dummy_signature_123456';
+    process.env.SUPABASE_B_URL = 'https://exampleprojb.supabase.co';
+    process.env.SUPABASE_B_SERVICE_ROLE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.dummy_signature_b_123456';
 
     const { default: webhookHandler } = await import(`../api/razorpay-webhook.js?test=${Date.now()}`);
 
@@ -335,5 +338,30 @@ test('razorpay-webhook handler returns HTTP 500 { error: "Retry" } on lock conte
     process.env.SUPABASE_URL = prevSupaUrl;
     process.env.SUPABASE_SERVICE_ROLE_KEY = prevSupaKey;
     globalThis.fetch = prevFetch;
+  }
+});
+
+test('assertSafeDatabaseMutation blocks Preview mutations on both DB A and configured DB B production URLs', () => {
+  const prevVercelEnv = process.env.VERCEL_ENV;
+  const prevProdBRef = process.env.SUPABASE_B_PROD_REF;
+  try {
+    process.env.VERCEL_ENV = 'preview';
+    process.env.SUPABASE_B_PROD_REF = 'prodrefb12345';
+
+    assert.throws(
+      () => assertSafeDatabaseMutation('https://dgkubrwfrwcfpkgjoxmu.supabase.co'),
+      /Security Isolation Violation/,
+    );
+    assert.throws(
+      () => assertSafeDatabaseMutation('https://prodrefb12345.supabase.co'),
+      /Security Isolation Violation/,
+    );
+
+    process.env.VERCEL_ENV = 'production';
+    assert.doesNotThrow(() => assertSafeDatabaseMutation('https://dgkubrwfrwcfpkgjoxmu.supabase.co'));
+    assert.doesNotThrow(() => assertSafeDatabaseMutation('https://prodrefb12345.supabase.co'));
+  } finally {
+    process.env.VERCEL_ENV = prevVercelEnv;
+    process.env.SUPABASE_B_PROD_REF = prevProdBRef;
   }
 });

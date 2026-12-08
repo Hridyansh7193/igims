@@ -15,6 +15,7 @@ import {
   resolveOrderAccount,
   updateOrderAccountStatus,
   recordAccountBPayment,
+  getSupabaseBClient,
 } from './_razorpayRotation.js';
 
 // Razorpay signs the RAW body, so Vercel's body parser must be off.
@@ -85,12 +86,8 @@ export default async function handler(req, res) {
 
   if (evt.event === 'payment_link.expired' || evt.event === 'payment_link.cancelled') {
     const plId = evt.payload?.payment_link?.entity?.id;
-    if (plId) {
-      const db = createClient(SUPABASE_URL, serviceKey);
-      await db.from('razorpay_order_accounts').update({ status: 'FAILED', updated_at: new Date().toISOString() }).eq('razorpay_order_id', plId).neq('status', 'PAID');
-      if (webhookAccount === 'B') {
-        await recordAccountBPayment({ orderId: plId, paymentStatus: 'FAILED', metadata: { verified_via: 'webhook', event: evt.event } });
-      }
+    if (plId && webhookAccount === 'B') {
+      await recordAccountBPayment({ orderId: plId, paymentStatus: 'FAILED', metadata: { verified_via: 'webhook', event: evt.event } });
     }
     return res.status(200).json({ ok: true, mode: 'payment_link_closed' });
   }
@@ -101,8 +98,10 @@ export default async function handler(req, res) {
     if (!pl?.id || !plPayment?.id || pl.status !== 'paid' || pl.currency !== 'INR' || pl.amount_paid !== pl.amount) {
       return res.status(200).json({ ignored: true });
     }
-    const db = createClient(SUPABASE_URL, serviceKey);
-    await updateOrderAccountStatus(db, pl.id, 'PAID');
+    const targetDb = webhookAccount === 'B' ? getSupabaseBClient() : createClient(SUPABASE_URL, serviceKey);
+    if (!targetDb) {
+      return res.status(500).json({ error: 'Retry' });
+    }
     if (webhookAccount === 'B') {
       await recordAccountBPayment({
         orderId: pl.id,
@@ -114,14 +113,16 @@ export default async function handler(req, res) {
         paymentStatus: 'PAID',
         metadata: { verified_via: 'webhook', event: 'payment_link.paid' },
       });
+    } else {
+      await updateOrderAccountStatus(targetDb, pl.id, 'PAID');
     }
     const orderLike = { id: pl.id, amount: pl.amount, amount_paid: pl.amount_paid, status: 'paid', notes: pl.notes || {} };
     try {
       if (String(pl?.notes?.type || '').toLowerCase() === 'event') {
-        await finalizeEventPayment(db, orderLike, plPayment.id);
+        await finalizeEventPayment(targetDb, orderLike, plPayment.id);
         return res.status(200).json({ ok: true, mode: 'event' });
       }
-      await finalizeBasicRegistration(db, { payment: plPayment, order: orderLike, sendEmail: true });
+      await finalizeBasicRegistration(targetDb, { payment: plPayment, order: orderLike, sendEmail: true });
       return res.status(200).json({ ok: true, mode: 'basic_registration' });
     } catch (err) {
       console.error('[razorpay-webhook] payment_link.paid error:', err);

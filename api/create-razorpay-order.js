@@ -255,19 +255,6 @@ export default async function handler(req, res) {
         callbackUrl,
       });
 
-      const mapRes = await recordOrderAccountMapping(dbA, {
-        orderId: link.payment_link_id,
-        account: 'B',
-        rotationIndex,
-        orderType: noteType || 'general',
-        amountInr: numAmount,
-        userId: safeNotes?.user_id || null,
-        status: 'CREATED',
-      });
-      if (!mapRes.ok) {
-        return res.status(500).json({ error: 'Failed to persist Payment Link mapping.' });
-      }
-
       await recordAccountBPayment({
         orderId: link.payment_link_id,
         userId: safeNotes?.user_id || null,

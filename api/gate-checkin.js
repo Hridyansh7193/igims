@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { getSupabaseBClient } from './_razorpayRotation.js';
 import {
   escapeHtml,
   sanitizeAlphaNumDash,
@@ -357,12 +358,14 @@ export default async function handler(req, res) {
 
   const operatorName = decodedSession.user || gate_volunteer || 'Gate 1 Staff';
   const safeVolunteerName = escapeHtml(String(operatorName).slice(0, 50));
-  const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+  const supabaseA = createClient(SUPABASE_URL, SUPABASE_KEY);
+  const supabaseB = getSupabaseBClient();
   const activeDay = getEventDay(day_override);
 
   try {
-    // 2. Find ticket in Supabase
-    const ticketRes = await queryWithFallback(supabase, (sb) =>
+    // 2. Find ticket in DB A first, then DB B
+    let targetDb = supabaseA;
+    let ticketRes = await queryWithFallback(supabaseA, (sb) =>
       sb
         .from('tickets')
         .select('*')
@@ -371,9 +374,27 @@ export default async function handler(req, res) {
     );
 
     if (ticketRes.error) {
-      console.error('[gate-checkin] Database error:', ticketRes.error.message);
+      console.error('[gate-checkin] Database A error:', ticketRes.error.message);
       return res.status(500).json({ status: 'ERROR', message: `Database error searching ticket: ${ticketRes.error.message}` });
     }
+
+    if (!ticketRes.data && supabaseB) {
+      const ticketResB = await supabaseB
+        .from('tickets')
+        .select('*')
+        .or(`qr_token.eq.${cleanToken},ticket_number.eq.${cleanToken}`)
+        .maybeSingle();
+      if (ticketResB.error) {
+        console.error('[gate-checkin] Database B error:', ticketResB.error.message);
+        return res.status(500).json({ status: 'ERROR', message: `Database error searching ticket: ${ticketResB.error.message}` });
+      }
+      if (ticketResB.data) {
+        ticketRes = ticketResB;
+        targetDb = supabaseB;
+      }
+    }
+
+    const supabase = targetDb;
 
     const ticket = ticketRes.data;
     if (!ticket) {

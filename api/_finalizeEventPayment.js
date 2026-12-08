@@ -12,7 +12,7 @@ const SPORT_WORDS = ['cricket', 'football', 'volleyball', 'badminton', 'kabaddi'
  * @returns { recorded, registered }
  */
 export async function finalizeEventPayment(db, order, paymentId) {
-  assertSafeDatabaseMutation(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL);
+  assertSafeDatabaseMutation(db?.supabaseUrl || process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL);
 
   const notes = order.notes || {};
   const userId = notes.user_id;

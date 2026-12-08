@@ -9,6 +9,7 @@ import {
 import {
   resolveOrderAccount,
   getAccountCredentials,
+  getSupabaseBClient,
   updateOrderAccountStatus,
   recordAccountBPayment,
 } from './_razorpayRotation.js';
@@ -87,8 +88,11 @@ export default async function handler(req, res) {
         return redirectWith('/?payment_status=not_captured');
       }
 
-      const { data: mappedOrder } = await db
-        .from('razorpay_order_accounts')
+      const dbB = getSupabaseBClient();
+      if (!dbB) return redirectWith('/?payment_status=error');
+
+      const { data: mappedOrder } = await dbB
+        .from('account_b_payments')
         .select('amount_inr')
         .eq('razorpay_order_id', linkId)
         .maybeSingle();
@@ -96,7 +100,6 @@ export default async function handler(req, res) {
         return redirectWith('/?payment_status=amount_mismatch');
       }
 
-      await updateOrderAccountStatus(db, linkId, 'PAID');
       await recordAccountBPayment({
         orderId: linkId,
         paymentId,
@@ -112,13 +115,13 @@ export default async function handler(req, res) {
       const orderLike = { id: linkId, amount: link.amount, amount_paid: link.amount_paid, status: 'paid', notes: link.notes || {} };
       const orderType = String(link?.notes?.type || '').toLowerCase();
       if (orderType === 'event') {
-        await finalizeEventPayment(db, orderLike, paymentId);
+        await finalizeEventPayment(dbB, orderLike, paymentId);
         return redirectWith(`/events?payment_status=success&order_id=${encodeURIComponent(linkId)}`);
       }
       if (orderType === 'accommodation') {
         return redirectWith(`/accommodation?payment_status=success&order_id=${encodeURIComponent(linkId)}`);
       }
-      await finalizeBasicRegistration(db, { payment, order: orderLike, sendEmail: true });
+      await finalizeBasicRegistration(dbB, { payment, order: orderLike, sendEmail: true });
       return redirectWith(`/dashboard?payment_status=success&order_id=${encodeURIComponent(linkId)}`);
     } catch (err) {
       console.error('[razorpay-callback] Payment Link error:', err);
