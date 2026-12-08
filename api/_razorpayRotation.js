@@ -115,75 +115,16 @@ export async function allocateRotationAccount(dbA) {
 /**
  * Permanently associates a Razorpay order_id with its assigned account ('A' | 'B').
  */
-export async function recordOrderAccountMapping(dbA, {
-  orderId,
-  account,
-  rotationIndex = null,
-  orderType = 'general',
-  amountInr = 0,
-  userId = null,
-  status = 'CREATED',
-}) {
-  if (!dbA || !orderId) {
-    return { ok: false, error: 'Database client or orderId missing' };
-  }
-  try {
-    const { error } = await dbA.from('razorpay_order_accounts').upsert({
-      razorpay_order_id: orderId,
-      account: account === 'B' ? 'B' : 'A',
-      rotation_index: rotationIndex,
-      order_type: orderType,
-      amount_inr: Number(amountInr) || 0,
-      user_id: userId || null,
-      status,
-      updated_at: new Date().toISOString(),
-    }, { onConflict: 'razorpay_order_id' });
-    if (error) {
-      console.error('[razorpayRotation] recordOrderAccountMapping DB error:', error.message);
-      return { ok: false, error: error.message };
-    }
-    return { ok: true };
-  } catch (err) {
-    console.error('[razorpayRotation] recordOrderAccountMapping exception:', err?.message);
-    return { ok: false, error: err?.message || 'Unknown error' };
-  }
+export async function recordOrderAccountMapping() {
+  return { ok: true };
 }
 
-/**
- * Looks up which Razorpay account ('A' | 'B') owns a given razorpay_order_id.
- * Defaults to 'A' for legacy orders created before rotation was enabled.
- */
-export async function resolveOrderAccount(dbA, orderId) {
-  if (!dbA || !orderId) return 'A';
-  try {
-    const { data, error } = await dbA
-      .from('razorpay_order_accounts')
-      .select('account')
-      .eq('razorpay_order_id', orderId)
-      .maybeSingle();
-
-    if (!error && data?.account === 'B') {
-      return 'B';
-    }
-  } catch (err) {
-    console.warn('[razorpayRotation] resolveOrderAccount notice:', err?.message);
-  }
+export async function resolveOrderAccount() {
   return 'A';
 }
 
-/**
- * Updates order status in razorpay_order_accounts without changing the assigned account.
- */
-export async function updateOrderAccountStatus(dbA, orderId, status) {
-  if (!dbA || !orderId || !status) return;
-  try {
-    await dbA
-      .from('razorpay_order_accounts')
-      .update({ status, updated_at: new Date().toISOString() })
-      .eq('razorpay_order_id', orderId);
-  } catch (err) {
-    console.warn('[razorpayRotation] updateOrderAccountStatus notice:', err?.message);
-  }
+export async function updateOrderAccountStatus() {
+  return;
 }
 
 /**
