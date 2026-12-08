@@ -528,16 +528,7 @@ export async function finalizeBasicRegistration(
       });
     }
 
-    const { data: insertedTickets, error: tErr } = await db
-      .from('tickets')
-      .insert(ticketsToInsert)
-      .select();
-
-    if (tErr) {
-      console.error('[finalizeBR] Ticket insert error:', tErr.message);
-      throw new Error(`Failed to issue ticket: ${tErr.message}`);
-    }
-    savedTickets = insertedTickets || [];
+    savedTickets = ticketsToInsert;
     newlyCreated = true;
   }
 
