@@ -6,6 +6,8 @@ import {
   assertSafeDatabaseMutation,
 } from './_security.js';
 import { getGmailConfig, createGmailTransporter } from './_email.js';
+import { getSupabaseBClient } from './_razorpayRotation.js';
+import { runAccommodationAndBrAudit } from './_auditAndAccommodation.js';
 
 // ── Environment ──────────────────────────────────────────────────────────────
 const CRON_SECRET          = process.env.CRON_SECRET;
@@ -74,6 +76,21 @@ export default async function handler(req, res) {
     // 4. Init clients — service role bypasses RLS
     const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
     transporter = createGmailTransporter({ pool: true });
+
+    // 4B. Background self-healing: recover any missed accommodation bookings and repair BR/ticket mismatches automatically
+    let autoReconcileSummary = null;
+    try {
+      const auditOut = await runAccommodationAndBrAudit({
+        dbA: supabase,
+        dbB: getSupabaseBClient(),
+        fix: true,
+        fixScope: 'all',
+        maxBrRecoveriesPerRun: 8,
+      });
+      autoReconcileSummary = auditOut?.summary || null;
+    } catch (reconcileErr) {
+      console.warn('[send-reminders] background audit notice:', reconcileErr?.message);
+    }
 
     // 5. Fetch unpaid participants: includes both NULL and < 3 reminder counts
     const { data: users, error: fetchErr } = await supabase

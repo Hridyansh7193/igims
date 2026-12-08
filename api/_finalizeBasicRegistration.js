@@ -175,7 +175,17 @@ export async function finalizeBasicRegistration(
     }
 
     if (existingRec?.payment_status === 'PROCESSING') {
-      throw new Error(`Payment ${paymentId} is currently being finalized by another worker. Please retry.`);
+      const updatedMs = existingRec.updated_at ? Date.parse(existingRec.updated_at) : 0;
+      const isFreshLock = Number.isFinite(updatedMs) && updatedMs > 0 && Date.now() - updatedMs < 120000;
+      if (isFreshLock) {
+        throw new Error(`Payment ${paymentId} is currently being finalized by another worker. Please retry.`);
+      }
+      // Stale lock (>= 120s old): reclaim cleanly so crashed workers never permanently strand a payment
+      await db
+        .from('payment_reconciliations')
+        .update({ notes: earlyLockOwner, updated_at: new Date().toISOString() })
+        .eq('razorpay_payment_id', paymentId)
+        .eq('payment_status', 'PROCESSING');
     }
   }
 
@@ -242,6 +252,23 @@ export async function finalizeBasicRegistration(
   ).trim().toLowerCase();
 
   let userId = userIdHint || brPayload?.user_id || notes.user_id || null;
+
+  const phoneDigitsFallback = String(brPayload?.phone_number || notes.phone || payment?.contact || '').replace(/\D/g, '').slice(-10);
+  if (!cleanEmail && phoneDigitsFallback.length === 10) {
+    try {
+      const { data: pPhone } = await db
+        .from('participants')
+        .select('email, user_id')
+        .ilike('phone_number', `%${phoneDigitsFallback}`)
+        .limit(1)
+        .maybeSingle();
+      if (pPhone?.email) cleanEmail = String(pPhone.email).trim().toLowerCase();
+      if (!userId && pPhone?.user_id) userId = pPhone.user_id;
+    } catch (_) {}
+    if (!cleanEmail) {
+      cleanEmail = `${phoneDigitsFallback}@delegate.cerebrexiaigims.com`;
+    }
+  }
 
   // Look up existing participant by user_id or email
   let participant = null;

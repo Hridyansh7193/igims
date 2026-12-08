@@ -24,6 +24,7 @@ import {
 import Reveal from '../components/common/Reveal';
 import Sticker from '../components/common/Sticker';
 import { useAuth } from '../context/AuthContext';
+import { supabase } from '../lib/supabaseClient';
 import { fetchParticipantProfile } from '../lib/eventsService';
 import {
   bookAccommodationWithRazorpay,
@@ -115,9 +116,32 @@ export default function AccommodationPage() {
       }
     });
 
-    getAccommodationBookings(user.id).then((list) => {
-      if (Array.isArray(list) && list.length > 0) {
-        setConfirmedBookings(list);
+    Promise.all([
+      getAccommodationBookings(user.id).catch(() => []),
+      supabase.auth
+        .getSession()
+        .then(({ data }) =>
+          data?.session?.access_token
+            ? fetch('/api/verify-event-payment?action=accommodation', {
+                headers: { Authorization: `Bearer ${data.session.access_token}` },
+              })
+                .then((r) => (r.ok ? r.json() : null))
+                .catch(() => null)
+            : null
+        )
+        .catch(() => null),
+    ]).then(([localList, serverData]) => {
+      const merged = [];
+      const seen = new Set();
+      for (const item of [...(serverData?.accommodations || []), ...(localList || [])]) {
+        const key = item?.booking_id || item?.razorpay_payment_id;
+        if (key && !seen.has(key)) {
+          seen.add(key);
+          merged.push(item);
+        }
+      }
+      if (merged.length > 0) {
+        setConfirmedBookings(merged);
       }
     });
   }, [user]);

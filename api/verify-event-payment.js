@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { createClient } from '@supabase/supabase-js';
 import { finalizeEventPayment } from './_finalizeEventPayment.js';
 import { finalizeBasicRegistration } from './_finalizeBasicRegistration.js';
+import { finalizeAccommodationBooking } from './_finalizeAccommodation.js';
 import {
   checkRateLimit,
   setSecureCorsHeaders,
@@ -60,6 +61,77 @@ export default async function handler(req, res) {
   const { data: userData, error: authErr } = await authClient.auth.getUser(token);
   const user = userData?.user;
   if (authErr || !user) return res.status(401).json({ error: 'Session expired. Please sign in again.' });
+
+  if (req.method === 'GET' && req.query?.action === 'accommodation') {
+    const dbA = createClient(SUPABASE_URL, SERVICE_KEY || SUPABASE_ANON);
+    const dbB = getSupabaseBClient();
+    const userEmail = String(user.email || '').trim().toLowerCase();
+
+    let rows = [];
+    const seenIds = new Set();
+    try {
+      const { data: byUid } = await dbA
+        .from('accommodation_bookings')
+        .select('*')
+        .eq('user_id', user.id)
+        .order('created_at', { ascending: false });
+      for (const r of byUid || []) {
+        if (!seenIds.has(r.booking_id)) {
+          seenIds.add(r.booking_id);
+          rows.push(r);
+        }
+      }
+      if (userEmail) {
+        const { data: byEmail } = await dbA
+          .from('accommodation_bookings')
+          .select('*')
+          .ilike('email', userEmail)
+          .order('created_at', { ascending: false });
+        for (const r of byEmail || []) {
+          if (!seenIds.has(r.booking_id)) {
+            seenIds.add(r.booking_id);
+            rows.push(r);
+          }
+        }
+      }
+    } catch (_) {}
+
+    // Auto-recover any confirmed Account B accommodation payments belonging to this user
+    if (dbB && SERVICE_KEY) {
+      try {
+        const payIdsInDb = new Set(rows.map((r) => r.razorpay_payment_id).filter(Boolean));
+        const { data: bRows } = await dbB
+          .from('account_b_payments')
+          .select('*')
+          .eq('order_type', 'accommodation')
+          .eq('payment_status', 'PAID')
+          .or(userEmail ? `user_id.eq.${user.id},customer_email.ilike.${userEmail}` : `user_id.eq.${user.id}`);
+
+        for (const b of bRows || []) {
+          if (!b.razorpay_payment_id || payIdsInDb.has(b.razorpay_payment_id)) continue;
+          try {
+            const out = await finalizeAccommodationBooking(dbA, {
+              payment: {
+                id: b.razorpay_payment_id,
+                order_id: b.razorpay_order_id,
+                amount: Math.round((Number(b.amount_inr) || 150) * 100),
+                email: b.customer_email || userEmail,
+                contact: b.customer_phone || '',
+                notes: b.metadata || {},
+              },
+              userIdHint: user.id,
+            });
+            if (out?.booking && !seenIds.has(out.booking.booking_id)) {
+              seenIds.add(out.booking.booking_id);
+              rows.unshift(out.booking);
+            }
+          } catch (_) {}
+        }
+      } catch (_) {}
+    }
+
+    return res.status(200).json({ ok: true, accommodations: rows });
+  }
 
   if (req.method === 'GET' && req.query?.action === 'dashboard') {
     const dbA = createClient(SUPABASE_URL, SERVICE_KEY || SUPABASE_ANON);

@@ -101,7 +101,6 @@ export async function saveAccommodationBooking(userId, bookingData) {
     razorpay_payment_id: bookingData.razorpay_payment_id || null,
     payment_status: 'PAID',
     status: 'CONFIRMED',
-    metadata: bookingData.metadata || {},
     updated_at: new Date().toISOString(),
   };
 

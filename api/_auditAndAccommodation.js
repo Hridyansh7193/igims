@@ -205,10 +205,15 @@ export async function runAccommodationAndBrAudit({
     if (r.razorpay_payment_id) recByPayId.set(r.razorpay_payment_id, r);
   }
 
+  const festStartEpochSec = Math.floor(Date.UTC(2026, 10, 1) / 1000);
+  const capturedFestPayments = rzpResult.captured.filter(
+    (p) => !p.created_at || Number(p.created_at) >= festStartEpochSec
+  );
+
   // Enrich orders from Razorpay ONLY when order notes/type aren't already clear on payment or local order map
   const fetchedOrders = new Map();
   const needOrderFetch = [];
-  for (const p of rzpResult.captured) {
+  for (const p of capturedFestPayments) {
     if (!p.order_id) continue;
     const pNotes = safeNotesObject(p.notes);
     const localB = accBByPaymentId.get(p.id) || accBByOrderId.get(p.order_id);
@@ -235,7 +240,7 @@ export async function runAccommodationAndBrAudit({
   const matchedAccommodationPayments = [];
   const eventPaymentsSeen = [];
 
-  for (const p of rzpResult.captured) {
+  for (const p of capturedFestPayments) {
     const order = p.order_id ? fetchedOrders.get(p.order_id) || null : null;
     const localB = accBByPaymentId.get(p.id) || (p.order_id ? accBByOrderId.get(p.order_id) : null);
     const localA = p.order_id ? orderMapByOrderId.get(p.order_id) : null;

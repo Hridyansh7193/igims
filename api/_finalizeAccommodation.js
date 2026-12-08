@@ -255,23 +255,32 @@ export async function finalizeAccommodationBooking(
     razorpay_payment_id: paymentId,
     payment_status: 'PAID',
     status: 'CONFIRMED',
-    metadata: {
-      stay_type: gender === 'GIRLS' ? 'Girls Lodgings' : 'Boys Hostel',
-      dates_summary: selectedDates.join(', '),
-      source: 'SERVER_VERIFIED',
-    },
     updated_at: nowIso,
   };
 
-  const { data: saved, error: saveErr } = await dbA
-    .from('accommodation_bookings')
-    .upsert(record, { onConflict: 'booking_id' })
-    .select()
-    .maybeSingle();
+  let payload = { ...record };
+  let saved = null;
+  let saveErr = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const res = await dbA
+      .from('accommodation_bookings')
+      .upsert(payload, { onConflict: 'booking_id' })
+      .select()
+      .maybeSingle();
+    saved = res.data;
+    saveErr = res.error;
+    if (!saveErr) break;
+    const missingColMatch = String(saveErr.message || '').match(/Could not find the '([^']+)' column/i);
+    if (missingColMatch?.[1] && missingColMatch[1] in payload) {
+      delete payload[missingColMatch[1]];
+      continue;
+    }
+    break;
+  }
 
   if (saveErr) {
     throw new Error(`Failed to save accommodation booking for ${paymentId}: ${saveErr.message}`);
   }
 
-  return { alreadyRecorded: false, missingUser: false, booking: saved || record };
+  return { alreadyRecorded: false, missingUser: false, booking: saved || payload };
 }
