@@ -74,16 +74,8 @@ export default async function handler(req, res) {
   }
 
   const dbA = getSupabaseAClient();
-  let assignedAccount = 'A';
-  let rotationIndex = null;
-  try {
-    const alloc = await allocateRotationAccount(dbA);
-    assignedAccount = alloc.account;
-    rotationIndex = alloc.rotationIndex;
-  } catch (allocErr) {
-    console.error('[create-event-order] Rotation allocation failed:', allocErr?.message);
-    return res.status(500).json({ error: 'Payment gateway rotation unavailable. Please try again.' });
-  }
+  const assignedAccount = 'A';
+  const rotationIndex = null;
   const { keyId, keySecret, error: keyError } = getAccountCredentials(assignedAccount);
   if (keyError || !keyId || !keySecret) {
     return res.status(500).json({ error: keyError || 'Payment gateway is not configured on the server.' });

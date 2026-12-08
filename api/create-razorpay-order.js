@@ -225,13 +225,15 @@ export default async function handler(req, res) {
 
   let assignedAccount = 'A';
   let rotationIndex = null;
-  try {
-    const alloc = await allocateRotationAccount(dbA);
-    assignedAccount = alloc.account;
-    rotationIndex = alloc.rotationIndex;
-  } catch (allocErr) {
-    console.error('[create-razorpay-order] Rotation allocation failed:', allocErr?.message);
-    return res.status(500).json({ error: 'Payment gateway rotation unavailable. Please try again.' });
+  if (noteType !== 'accommodation') {
+    try {
+      const alloc = await allocateRotationAccount(dbA);
+      assignedAccount = alloc.account;
+      rotationIndex = alloc.rotationIndex;
+      } catch (allocErr) {
+      console.error('[create-razorpay-order] Rotation allocation failed:', allocErr?.message);
+      return res.status(500).json({ error: 'Payment gateway rotation unavailable. Please try again.' });
+    }
   }
   const { keyId, keySecret, error: keyError } = getAccountCredentials(assignedAccount);
   if (keyError || !keyId || !keySecret) {
