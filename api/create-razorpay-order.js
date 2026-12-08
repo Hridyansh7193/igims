@@ -250,11 +250,30 @@ export default async function handler(req, res) {
       console.error('[create-razorpay-order] payment_pending insert error:', pendingErr.message);
       return res.status(500).json({ error: 'Failed to save pending registration.' });
     }
+    const freePayId = `free_${pendingRow?.id || Date.now()}`;
+    const brResult = await finalizeBasicRegistration(dbA, {
+      payment: {
+        id: freePayId,
+        amount: 0,
+        email: safeNotes?.email || null,
+        contact: safeNotes?.phone || null,
+        status: 'captured',
+      },
+      order: {
+        id: `order_${freePayId}`,
+        amount: 0,
+        status: 'paid',
+        notes: safeNotes || {},
+      },
+      sendEmail: true,
+    });
     return res.status(200).json({
       ok: true,
       zero_amount: true,
       payment_pending: true,
       payment_pending_id: pendingRow?.id || null,
+      ticketsIssued: brResult.tickets?.length || 0,
+      emailsSent: brResult.emailsSent || 0,
       amount: 0,
       currency: 'INR',
     });
