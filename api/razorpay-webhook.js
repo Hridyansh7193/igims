@@ -277,6 +277,10 @@ export default async function handler(req, res) {
       });
     }
 
+    if (String(order?.notes?.source || '').toLowerCase() === 'booking_portal') {
+      return res.status(200).json({ ok: true, skipped: 'booking_portal_handled' });
+    }
+
     const brResult = await finalizeBasicRegistration(db, {
       payment,
       order,
