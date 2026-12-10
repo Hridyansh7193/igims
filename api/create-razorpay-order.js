@@ -226,6 +226,40 @@ export default async function handler(req, res) {
 
   let assignedAccount = 'A';
   if (numAmount === 0) {
+    const zeroPromoCode = String(safeNotes?.promo_code || '').trim().toUpperCase();
+    if (zeroPromoCode === 'OFFLINE') {
+      const dbB = getSupabaseBClient();
+      if (!dbB) {
+        return res.status(500).json({ error: 'Database B unavailable for OFFLINE promo.' });
+      }
+      const offlinePayId = `offline_${Date.now()}`;
+      const brResult = await finalizeBasicRegistration(dbB, {
+        payment: {
+          id: offlinePayId,
+          amount: 0,
+          email: safeNotes?.email || null,
+          contact: safeNotes?.phone || null,
+          status: 'captured',
+        },
+        order: {
+          id: `order_${offlinePayId}`,
+          amount: 0,
+          status: 'paid',
+          notes: { ...(safeNotes || {}), source: 'OFFLINE_PROMO' },
+        },
+        sendEmail: true,
+      });
+      return res.status(200).json({
+        ok: true,
+        zero_amount: true,
+        offline_db_b: true,
+        ticketsIssued: brResult.tickets?.length || 0,
+        emailsSent: brResult.emailsSent || 0,
+        amount: 0,
+        currency: 'INR',
+      });
+    }
+
     if (!dbA) {
       return res.status(500).json({ error: 'Database A unavailable for payment_pending.' });
     }
