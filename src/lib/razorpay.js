@@ -188,6 +188,12 @@ export async function openRazorpayCheckout({
     });
     const orderData = await orderRes.json().catch(() => ({}));
     if (orderRes.ok) {
+      if (orderData.offline_db_b) {
+        if (typeof window !== 'undefined') {
+          window.location.assign('/dashboard?payment_status=success');
+        }
+        return;
+      }
       if (orderData.zero_amount) {
         if (onSuccess) {
           onSuccess({
