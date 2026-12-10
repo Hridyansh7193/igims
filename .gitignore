@@ -6,3 +6,5 @@ scripts/failed.txt
 .env
 .env.local
 unused_media/
+scripts/.jeevandan-sent-log.jsonl
+scripts/*.csv
