@@ -16,7 +16,6 @@ import {
 import { sendTicketEmailDirect } from './_ticketEmail.js';
 import { createGmailTransporter, getGmailConfig } from './_email.js';
 import { finalizeBasicRegistration, buildAuthUserEmailMap } from './_finalizeBasicRegistration.js';
-import { getSupabaseBClient } from './_razorpayRotation.js';
 import { getAccountCredentials, isAccountBConfigured, getSupabaseBClient } from './_razorpayRotation.js';
 import { runAccommodationAndBrAudit } from './_auditAndAccommodation.js';
 
