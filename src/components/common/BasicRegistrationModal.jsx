@@ -497,6 +497,41 @@ export default function BasicRegistrationModal({
         payment_status: finalPayable === 0 ? 'PAID' : 'PENDING',
       };
 
+      const promoCodeUpper = String(appliedPromo?.code || '').trim().toUpperCase();
+      if (finalPayable === 0 && (promoCodeUpper === 'OFFLINE' || promoCodeUpper === '100DISCOUNT')) {
+        setLoading(false);
+        openRazorpayCheckout({
+          amount: 0,
+          description: regType === 'GROUP'
+            ? `Cerebrexia '26 — Group Basic Registration (${groupSize} Members)`
+            : "Cerebrexia '26 — Basic Registration",
+          prefill: {
+            name: `${leadForm.first_name.trim()} ${leadForm.surname.trim()}`,
+            email: user.email || '',
+            contact: leadForm.phone_number.trim(),
+          },
+          notes: {
+            user_id: user.id,
+            type: 'basic_registration',
+            registration_type: regType,
+            group_size: regType === 'GROUP' ? groupSize : 1,
+            name: `${leadForm.first_name.trim()} ${leadForm.surname.trim()}`,
+            email: user.email || '',
+            phone: leadForm.phone_number.trim(),
+            college: leadForm.college_name.trim(),
+            promo_code: promoCodeUpper,
+            original_amount: baseTotal,
+            group_members: regType === 'GROUP' ? JSON.stringify(groupMembers) : '',
+          },
+          onSuccess: () => {
+            if (onSuccess) onSuccess(null, { payment_status: 'PAID', promo_code: promoCodeUpper, final_amount: 0 });
+            else onClose();
+          },
+          onDismiss: () => {},
+        });
+        return;
+      }
+
       // 1. Save registration details in database
       const saveRes = await saveBasicRegistration(
         user.id,
