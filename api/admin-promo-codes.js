@@ -1,10 +1,12 @@
 import { createClient } from '@supabase/supabase-js';
 import {
   getSupabaseAClient,
+  getSupabaseBClient,
   createAccountBPaymentLink,
   recordOrderAccountMapping,
   recordAccountBPayment,
 } from './_razorpayRotation.js';
+import { sendTicketEmailDirect } from './_ticketEmail.js';
 import {
   sanitizeAlphaNumDash,
   timingSafeMatch,
@@ -225,6 +227,44 @@ export default async function handler(req, res) {
       updated_at: data?.updated_at || null,
       updated_by: data?.updated_by || null,
     });
+  }
+
+  if (req.method === 'POST' && req.body?.action === 'flush-db-b-outbox') {
+    const dbB = getSupabaseBClient();
+    if (!dbB) return res.status(500).json({ error: 'Database B not configured.' });
+    const { data: pendingRows, error: qErr } = await dbB
+      .from('email_outbox')
+      .select('id, ticket_number, recipient_email')
+      .eq('status', 'PENDING')
+      .limit(20);
+    if (qErr) return res.status(500).json({ error: qErr.message });
+    if (!pendingRows || pendingRows.length === 0) {
+      return res.status(200).json({ ok: true, sent: 0, remaining: 0 });
+    }
+    let sent = 0;
+    let failed = 0;
+    for (const row of pendingRows) {
+      const { data: ticket } = await dbB
+        .from('tickets')
+        .select('*')
+        .eq('ticket_number', row.ticket_number)
+        .maybeSingle();
+      if (!ticket || !row.recipient_email || !row.recipient_email.includes('@')) {
+        failed += 1;
+        continue;
+      }
+      const mailRes = await sendTicketEmailDirect(ticket, 1).catch((e) => ({ success: false, error: e?.message }));
+      if (mailRes?.success && !mailRes?.suppressed) {
+        await dbB
+          .from('email_outbox')
+          .update({ status: 'SENT', updated_at: new Date().toISOString() })
+          .eq('id', row.id);
+        sent += 1;
+      } else {
+        failed += 1;
+      }
+    }
+    return res.status(200).json({ ok: true, processed: pendingRows.length, sent, failed });
   }
 
   // 4. GET: List all promo codes (active and inactive)
