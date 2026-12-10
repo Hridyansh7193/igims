@@ -16,6 +16,7 @@ import {
 import { sendTicketEmailDirect } from './_ticketEmail.js';
 import { createGmailTransporter, getGmailConfig } from './_email.js';
 import { finalizeBasicRegistration, buildAuthUserEmailMap } from './_finalizeBasicRegistration.js';
+import { getSupabaseBClient } from './_razorpayRotation.js';
 import { getAccountCredentials, isAccountBConfigured, getSupabaseBClient } from './_razorpayRotation.js';
 import { runAccommodationAndBrAudit } from './_auditAndAccommodation.js';
 
@@ -102,7 +103,11 @@ export default async function handler(req, res) {
   if (!SUPABASE_URL || !SUPABASE_KEY) {
     return res.status(500).json({ error: 'Database service is not configured on the server.' });
   }
-  const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+  const portalPromo = String(req.body?.promo_code || req.body?.promoCode || '').trim().toUpperCase();
+  const supabase = portalPromo === 'OFFLINE' ? getSupabaseBClient() : createClient(SUPABASE_URL, SUPABASE_KEY);
+  if (!supabase) {
+    return res.status(500).json({ error: 'Database B is not configured on the server.' });
+  }
 
   const operatorName = decodedSession?.user || req.body?.portal_username || 'booking_desk';
 
