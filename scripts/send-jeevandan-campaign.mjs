@@ -2,15 +2,19 @@ import { createClient } from '@supabase/supabase-js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import {
+  MARKETING_EMAIL_SUBJECT,
+  MARKETING_PROMO_CODE,
+  MARKETING_PROMO_CAPTION,
+  buildJeevandanMarketingHtml,
+  sendResendBatch,
+  sendResendSingle,
+} from '../api/_marketingEmail.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 
-const BASE_BR_PRICE = 2000;
-const PROMO_CODE = 'JEEVANDAN';
-const EMAIL_SUBJECT = "Cerebrexia '26 Lineup Out (Akhil Sachdeva, Asees Kaur, Darshan Raval) — Unlock BR with JEEVANDAN";
-const TEMPLATE_PATH = path.join(__dirname, 'jeevandan-email.html');
 const SENT_LOG_PATH = path.join(__dirname, '.jeevandan-sent-log.jsonl');
 
 function loadEnvFiles() {
@@ -42,7 +46,6 @@ function parseArgs(argv) {
     testTo: '',
     testName: 'Delegate',
     csvPath: '',
-    price: null,
     limit: 0,
     ignoreLog: false,
     batchSize: 50,
@@ -64,13 +67,10 @@ function parseArgs(argv) {
       args.testName = (argv[++i] || 'Delegate').trim() || 'Delegate';
     } else if (token === '--csv') {
       args.csvPath = (argv[++i] || '').trim();
-    } else if (token === '--price') {
-      const num = Number(argv[++i]);
-      if (Number.isFinite(num) && num > 0) args.price = Math.round(num);
     } else if (token === '--limit') {
       const num = Number(argv[++i]);
       if (Number.isFinite(num) && num > 0) args.limit = Math.floor(num);
-    } else if (token === '--ignore-log') {
+    } else if (token === '--ignore-log' || token === '--repeat') {
       args.ignoreLog = true;
     } else if (token === '--help' || token === '-h') {
       printUsageAndExit(0);
@@ -85,25 +85,15 @@ Usage:
   node scripts/send-jeevandan-campaign.mjs [options]
 
 Options:
-  --dry-run            Default. Shows recipient count, sample recipients, and promo pricing without sending.
+  --dry-run            Default. Shows recipient count, sample recipients, and promo status without sending.
   --test-to <email>    Sends a single test email using Resend so you can inspect images and layout first.
   --name <firstName>   First name to use with --test-to (default: "Delegate").
   --csv <path>         Read recipients from a CSV file (columns: email,first_name) instead of querying Supabase.
-  --price <amount>     Override discounted BR price shown in the email (otherwise auto-fetched from promo_codes).
   --limit <n>          Only send to the first N recipients when running --send.
-  --ignore-log         Do not skip addresses recorded in scripts/.jeevandan-sent-log.jsonl.
-  --send               Send the campaign to all unpaid registrants via Resend.
+  --repeat             Send again even to emails already recorded in scripts/.jeevandan-sent-log.jsonl (alias: --ignore-log).
+  --send               Send the campaign to unpaid registrants via Resend.
 `);
   process.exit(code);
-}
-
-function escapeHtml(str) {
-  return String(str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
 
 function normalizeEmail(email) {
@@ -214,17 +204,29 @@ async function fetchAllAuthUsers(supabase) {
   return users;
 }
 
+function addPaidRows(rows, paidUserIds, paidEmails) {
+  for (const row of rows || []) {
+    if (row.payment_status !== 'PAID') continue;
+    if (row.user_id) paidUserIds.add(row.user_id);
+    const email = normalizeEmail(row.email || row.attendee_email);
+    if (email) paidEmails.add(email);
+  }
+}
+
 async function loadRecipientsFromSupabase() {
   const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const serviceKey =
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SERVICE_KEY ||
+    process.env.SERVICE_ROLE_KEY;
 
   if (!url) {
-    throw new Error('Missing VITE_SUPABASE_URL / SUPABASE_URL in .env');
+    throw new Error('Missing VITE_SUPABASE_URL / SUPABASE_URL in environment or .env');
   }
   if (!serviceKey) {
     throw new Error(
-      'Missing SUPABASE_SERVICE_ROLE_KEY in .env.\n' +
-      'Either add SUPABASE_SERVICE_ROLE_KEY to .env, OR run scripts/unpaid-br-registrants.sql in Supabase SQL Editor, download CSV, and run with --csv <file.csv>.'
+      'Missing SUPABASE_SERVICE_ROLE_KEY in environment or .env.\n' +
+      'Either set SUPABASE_SERVICE_ROLE_KEY, OR run scripts/unpaid-br-registrants.sql in Supabase SQL Editor, download CSV, and run with --csv <file.csv>.'
     );
   }
 
@@ -232,34 +234,39 @@ async function loadRecipientsFromSupabase() {
     auth: { autoRefreshToken: false, persistSession: false },
   });
 
-  const [authUsers, participants, basicRegs, tickets] = await Promise.all([
+  const urlB = (process.env.SUPABASE_B_URL || '').trim();
+  const keyB = (process.env.SUPABASE_B_SERVICE_ROLE_KEY || '').trim();
+  const supabaseB =
+    urlB && keyB
+      ? createClient(urlB, keyB, { auth: { autoRefreshToken: false, persistSession: false } })
+      : null;
+
+  const queries = [
     fetchAllAuthUsers(supabase),
     fetchAllRows(supabase, 'participants', 'user_id, email, first_name, payment_status'),
     fetchAllRows(supabase, 'basic_registrations', 'user_id, payment_status'),
     fetchAllRows(supabase, 'tickets', 'user_id, attendee_email, payment_status'),
-  ]);
+  ];
+  if (supabaseB) {
+    queries.push(
+      fetchAllRows(supabaseB, 'participants', 'user_id, email, payment_status'),
+      fetchAllRows(supabaseB, 'basic_registrations', 'user_id, payment_status'),
+      fetchAllRows(supabaseB, 'tickets', 'user_id, attendee_email, payment_status')
+    );
+  }
+
+  const [authUsers, participants, basicRegs, tickets, partB, brB, tktB] = await Promise.all(queries);
 
   const paidUserIds = new Set();
   const paidEmails = new Set();
 
-  for (const p of participants) {
-    if (p.payment_status === 'PAID') {
-      if (p.user_id) paidUserIds.add(p.user_id);
-      const email = normalizeEmail(p.email);
-      if (email) paidEmails.add(email);
-    }
-  }
-  for (const b of basicRegs) {
-    if (b.payment_status === 'PAID' && b.user_id) {
-      paidUserIds.add(b.user_id);
-    }
-  }
-  for (const t of tickets) {
-    if (t.payment_status === 'PAID') {
-      if (t.user_id) paidUserIds.add(t.user_id);
-      const email = normalizeEmail(t.attendee_email);
-      if (email) paidEmails.add(email);
-    }
+  addPaidRows(participants, paidUserIds, paidEmails);
+  addPaidRows(basicRegs, paidUserIds, paidEmails);
+  addPaidRows(tickets, paidUserIds, paidEmails);
+  if (supabaseB) {
+    addPaidRows(partB, paidUserIds, paidEmails);
+    addPaidRows(brB, paidUserIds, paidEmails);
+    addPaidRows(tktB, paidUserIds, paidEmails);
   }
 
   const participantByUserId = new Map();
@@ -298,11 +305,7 @@ async function loadRecipientsFromSupabase() {
   return [...unpaidByEmail.values()];
 }
 
-async function resolvePromoCaption(overridePrice) {
-  if (overridePrice) {
-    return `Apply at checkout to unlock delegate registration at just ₹${overridePrice.toLocaleString('en-IN')}.`;
-  }
-
+async function verifyPromoActive() {
   const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY;
   if (url && key) {
@@ -310,24 +313,20 @@ async function resolvePromoCaption(overridePrice) {
       const supabase = createClient(url, key, { auth: { persistSession: false } });
       const { data } = await supabase
         .from('promo_codes')
-        .select('code, discount_percent, is_active')
-        .ilike('code', PROMO_CODE)
+        .select('code, is_active')
+        .ilike('code', MARKETING_PROMO_CODE)
         .limit(1)
         .maybeSingle();
 
-      if (data && data.discount_percent > 0) {
-        const finalPrice = Math.round(BASE_BR_PRICE * (1 - Number(data.discount_percent) / 100));
-        if (!data.is_active) {
-          console.warn(`[Warning] Promo code ${PROMO_CODE} exists in Supabase but is currently INACTIVE!`);
-        }
-        return `Apply at checkout to unlock ${data.discount_percent}% off — delegate registration at just ₹${finalPrice.toLocaleString('en-IN')}.`;
+      if (data && !data.is_active) {
+        console.warn(`[Warning] Promo code ${MARKETING_PROMO_CODE} exists in Supabase but is currently INACTIVE!`);
       }
     } catch (err) {
-      console.warn('[Warning] Could not look up JEEVANDAN discount in Supabase:', err.message);
+      console.warn('[Warning] Could not check JEEVANDAN status in Supabase:', err.message);
     }
   }
 
-  return 'Apply at checkout to unlock exclusive savings on your delegate registration.';
+  return MARKETING_PROMO_CAPTION;
 }
 
 function loadSentLog() {
@@ -349,97 +348,41 @@ function appendSentLog(entries) {
   fs.appendFileSync(SENT_LOG_PATH, lines, 'utf8');
 }
 
-function renderHtml(template, { firstName, promoCode, promoCaption }) {
-  return template
-    .replace(/\{\{first_name\}\}/g, escapeHtml(firstName || 'Delegate'))
-    .replace(/\{\{promo_code\}\}/g, escapeHtml(promoCode))
-    .replace(/\{\{promo_caption\}\}/g, escapeHtml(promoCaption));
-}
-
-async function sendResendBatch(apiKey, payloads) {
-  const res = await fetch('https://api.resend.com/emails/batch', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(payloads),
-  });
-
-  const text = await res.text();
-  let json = {};
-  try {
-    json = text ? JSON.parse(text) : {};
-  } catch (_) {}
-
-  if (!res.ok) {
-    const err = new Error(`Resend API error (${res.status}): ${json?.message || text || 'Unknown error'}`);
-    err.status = res.status;
-    throw err;
-  }
-  return json;
-}
-
-async function sendResendSingle(apiKey, payload) {
-  const res = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(payload),
-  });
-
-  const text = await res.text();
-  let json = {};
-  try {
-    json = text ? JSON.parse(text) : {};
-  } catch (_) {}
-
-  if (!res.ok) {
-    throw new Error(`Resend API error (${res.status}): ${json?.message || text || 'Unknown error'}`);
-  }
-  return json;
-}
-
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function main() {
   loadEnvFiles();
   const args = parseArgs(process.argv.slice(2));
-
-  if (!fs.existsSync(TEMPLATE_PATH)) {
-    throw new Error(`Email HTML template missing: ${TEMPLATE_PATH}`);
-  }
-  const template = fs.readFileSync(TEMPLATE_PATH, 'utf8');
-  const promoCaption = await resolvePromoCaption(args.price);
+  const promoCaption = await verifyPromoActive();
 
   const fromEmail = (process.env.RESEND_FROM_EMAIL || '').trim();
   const resendApiKey = (process.env.RESEND_API_KEY || '').trim();
+  const replyTo = (process.env.GMAIL_USER || '').trim();
 
   if (args.testTo) {
     if (!isValidEmail(args.testTo)) throw new Error(`Invalid --test-to email: ${args.testTo}`);
     if (!resendApiKey) throw new Error('RESEND_API_KEY is empty in .env');
     if (!fromEmail) throw new Error('RESEND_FROM_EMAIL is empty in .env');
 
-    const html = renderHtml(template, {
+    const html = buildJeevandanMarketingHtml({
       firstName: args.testName,
-      promoCode: PROMO_CODE,
+      promoCode: MARKETING_PROMO_CODE,
       promoCaption,
     });
 
     console.log(`Sending test email to ${args.testTo} from ${fromEmail}...`);
     const result = await sendResendSingle(resendApiKey, {
       from: fromEmail,
+      ...(replyTo ? { reply_to: replyTo } : {}),
       to: [args.testTo],
-      subject: `[TEST] ${EMAIL_SUBJECT}`,
+      subject: `[TEST] ${MARKETING_EMAIL_SUBJECT}`,
       html,
     });
     console.log('Test email sent successfully. Resend ID:', result?.id || result);
     return;
   }
 
-  let recipients = args.csvPath
+  const recipients = args.csvPath
     ? loadRecipientsFromCsv(args.csvPath)
     : await loadRecipientsFromSupabase();
 
@@ -447,26 +390,26 @@ async function main() {
   const pending = recipients.filter((r) => !alreadySent.has(r.email));
   const targetList = args.limit > 0 ? pending.slice(0, args.limit) : pending;
 
-  console.log('--- Cerebrexia \'26 — JEEVANDAN Resend Campaign ---');
+  console.log("--- Cerebrexia '26 — JEEVANDAN Resend Campaign ---");
   console.log(`Source:           ${args.csvPath ? `CSV (${args.csvPath})` : 'Supabase (auth.users + participants)'}`);
   console.log(`From:             ${fromEmail || '(NOT SET)'}`);
   console.log(`RESEND_API_KEY:   ${resendApiKey ? 'SET' : 'EMPTY (required to send)'}`);
   console.log(`Promo Caption:    ${promoCaption}`);
   console.log(`Unpaid Total:     ${recipients.length}`);
-  console.log(`Already Logged:   ${recipients.length - pending.length}`);
+  console.log(`Already Logged:   ${recipients.length - pending.length}${args.ignoreLog ? ' (ignored via --repeat)' : ''}`);
   console.log(`To Send Now:      ${targetList.length}`);
   console.log('Sample Recipients:', targetList.slice(0, 5));
 
   if (args.dryRun) {
     console.log('\n[DRY RUN] No emails were sent.');
-    console.log('Next: run `--test-to you@example.com` to preview in your inbox, or `--send` to dispatch.');
+    console.log('Next: run `--test-to you@example.com`, `--send`, or `--repeat --send` to re-send.');
     return;
   }
 
   if (!resendApiKey) throw new Error('RESEND_API_KEY is empty in .env');
   if (!fromEmail) throw new Error('RESEND_FROM_EMAIL is empty in .env');
   if (targetList.length === 0) {
-    console.log('No pending unpaid recipients to email.');
+    console.log('All unpaid recipients were already logged. Re-run with `--repeat --send` to send again.');
     return;
   }
 
@@ -475,11 +418,12 @@ async function main() {
     const chunk = targetList.slice(i, i + args.batchSize);
     const payloads = chunk.map((r) => ({
       from: fromEmail,
+      ...(replyTo ? { reply_to: replyTo } : {}),
       to: [r.email],
-      subject: EMAIL_SUBJECT,
-      html: renderHtml(template, {
+      subject: MARKETING_EMAIL_SUBJECT,
+      html: buildJeevandanMarketingHtml({
         firstName: r.firstName,
-        promoCode: PROMO_CODE,
+        promoCode: MARKETING_PROMO_CODE,
         promoCaption,
       }),
     }));

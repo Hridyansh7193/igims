@@ -1,0 +1,55 @@
+name: Daily Unpaid BR Marketing Email (JEEVANDAN)
+
+on:
+  schedule:
+    # 12:30 UTC = 6:00 PM IST (Asia/Kolkata) every day
+    - cron: '30 12 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run only (list count without sending emails)'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: daily-jeevandan-marketing
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  send-marketing-emails:
+    name: Query Unpaid Registrants & Send via Resend
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run daily unpaid check & Resend dispatch
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL || secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_B_URL: ${{ secrets.SUPABASE_B_URL }}
+          SUPABASE_B_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_B_SERVICE_ROLE_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          RESEND_FROM_EMAIL: ${{ secrets.RESEND_FROM_EMAIL }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            node scripts/send-jeevandan-campaign.mjs --repeat --dry-run
+          else
+            node scripts/send-jeevandan-campaign.mjs --repeat --send
+          fi

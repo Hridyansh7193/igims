@@ -42,6 +42,7 @@ function resetEnv(overrides = {}) {
   Object.assign(process.env, origEnv);
   // Clear mail/env flags for deterministic test isolation
   delete process.env.RESEND_API_KEY;
+  delete process.env.RESEND_FROM_EMAIL;
   delete process.env.EMAIL_ENABLED;
   delete process.env.GMAIL_USER;
   delete process.env.GMAIL_APP_PASSWORD;
@@ -295,6 +296,31 @@ await runAsyncTest('send-reminders.js enforces CRON_SECRET, suppresses on Previe
   await noMailHandler(noMailCall.req, noMailCall.res);
   assert.equal(noMailCall.res.statusCode, 500);
   assert.match(noMailCall.res.payload?.error, /Missing Gmail SMTP credentials/);
+});
+
+await runAsyncTest('_marketingEmail.js builds JEEVANDAN template cleanly and rejects sandbox sender for bulk Resend', async (i) => {
+  resetEnv({
+    RESEND_API_KEY: 're_test_123',
+    RESEND_FROM_EMAIL: "Cerebrexia '26 <onboarding@resend.dev>",
+  });
+  const mkt = await loadFresh('../api/_marketingEmail.js', i);
+  assert.equal(mkt.getResendConfig().configured, false);
+
+  resetEnv({
+    RESEND_API_KEY: 're_test_123',
+    RESEND_FROM_EMAIL: "Cerebrexia '26 <noreply@cerebrexiaigims.com>",
+  });
+  assert.equal(mkt.getResendConfig().configured, true);
+
+  const html = mkt.buildJeevandanMarketingHtml({ firstName: 'Mayank <Test>' });
+  assert.match(html, /Mayank &lt;Test&gt;/);
+  assert.match(html, /JEEVANDAN/);
+  assert.match(html, /AKHIL SACHDEVA/);
+  assert.match(html, /ASEES KAUR/);
+  assert.match(html, /DARSHAN RAVAL/);
+  assert.match(html, /https:\/\/www\.cerebrexiaigims\.com\/logo\.jpg/);
+  assert.match(html, /https:\/\/www\.cerebrexiaigims\.com\/title-sponsor\.jpg/);
+  assert.doesNotMatch(html, /1400|1,400|discount|%\s*off|2,000 Basic Registration/i);
 });
 
 Object.assign(process.env, origEnv);

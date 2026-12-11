@@ -1,11 +1,16 @@
 import { createClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
 import {
-  escapeHtml,
   isEmailEnabled,
   assertSafeDatabaseMutation,
 } from './_security.js';
 import { getGmailConfig, createGmailTransporter } from './_email.js';
+import {
+  MARKETING_EMAIL_SUBJECT,
+  buildJeevandanMarketingHtml,
+  getResendConfig,
+  sendResendBatch,
+} from './_marketingEmail.js';
 import { getSupabaseBClient } from './_razorpayRotation.js';
 import { runAccommodationAndBrAudit } from './_auditAndAccommodation.js';
 
@@ -14,6 +19,7 @@ const CRON_SECRET          = process.env.CRON_SECRET;
 const SUPABASE_URL         = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || process.env.SERVICE_ROLE_KEY;
 const APP_URL              = (process.env.APP_URL || 'https://www.cerebrexiaigims.com').replace(/\/$/, '');
+const MAX_MARKETING_SENDS  = Math.max(1, Number(process.env.CRON_MAX_MARKETING_REMINDERS) || 10);
 
 // Timing-safe bearer token verification to mitigate timing attacks
 function isAuthorized(authHeader, secret) {
@@ -26,6 +32,34 @@ function isAuthorized(authHeader, secret) {
 
   if (headerBuf.length !== expectedBuf.length) return false;
   return crypto.timingSafeEqual(headerBuf, expectedBuf);
+}
+
+/**
+ * Collects user_ids and lowercased emails that already hold a PAID BR across DB A & DB B.
+ */
+async function collectPaidIdentifiers(dbA, dbB) {
+  const paidUserIds = new Set();
+  const paidEmails = new Set();
+  const clients = [dbA, dbB].filter(Boolean);
+
+  const queries = [];
+  for (const client of clients) {
+    queries.push(client.from('basic_registrations').select('user_id').eq('payment_status', 'PAID'));
+    queries.push(client.from('tickets').select('user_id, attendee_email').eq('payment_status', 'PAID'));
+    queries.push(client.from('participants').select('user_id, email').eq('payment_status', 'PAID'));
+  }
+
+  const results = await Promise.allSettled(queries);
+  for (const res of results) {
+    if (res.status !== 'fulfilled' || res.value?.error || !Array.isArray(res.value?.data)) continue;
+    for (const row of res.value.data) {
+      if (row.user_id) paidUserIds.add(row.user_id);
+      const email = String(row.email || row.attendee_email || '').trim().toLowerCase();
+      if (email) paidEmails.add(email);
+    }
+  }
+
+  return { paidUserIds, paidEmails };
 }
 
 // ── Vercel Serverless Handler ────────────────────────────────────────────────
@@ -64,41 +98,42 @@ export default async function handler(req, res) {
     return res.status(isolationErr.statusCode || 403).json({ error: isolationErr.message });
   }
 
+  const resend = getResendConfig();
   const gmail = getGmailConfig();
-  if (!gmail.configured) {
+  if (!resend.configured && !gmail.configured) {
     return res.status(500).json({ error: 'Missing Gmail SMTP credentials (GMAIL_USER, GMAIL_APP_PASSWORD)' });
   }
 
-  const fromAddress = process.env.REMINDER_FROM || `"Cerebrexia '26" <${gmail.user}>`;
+  const gmailFromAddress = process.env.REMINDER_FROM || (gmail.user ? `"Cerebrexia '26" <${gmail.user}>` : '');
 
   let transporter = null;
   try {
     // 4. Init clients — service role bypasses RLS
     const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
-    transporter = createGmailTransporter({ pool: true });
+    const dbB = getSupabaseBClient();
 
     // 4B. Background self-healing: recover any missed accommodation bookings and repair BR/ticket mismatches automatically
-    let autoReconcileSummary = null;
     try {
-      const auditOut = await runAccommodationAndBrAudit({
+      await runAccommodationAndBrAudit({
         dbA: supabase,
-        dbB: getSupabaseBClient(),
+        dbB,
         fix: true,
         fixScope: 'all',
         maxBrRecoveriesPerRun: 8,
       });
-      autoReconcileSummary = auditOut?.summary || null;
     } catch (reconcileErr) {
       console.warn('[send-reminders] background audit notice:', reconcileErr?.message);
     }
 
-    // 5. Fetch unpaid participants: includes both NULL and < 3 reminder counts
+    // 5. Fetch pending participants, ordered lowest reminder count first so waves rotate fairly
+    const batchLimit = resend.configured ? 500 : 100;
     const { data: users, error: fetchErr } = await supabase
       .from('participants')
-      .select('id, first_name, email, reminder_sent_count')
+      .select('id, user_id, first_name, email, reminder_sent_count')
       .eq('payment_status', 'PENDING')
-      .or('reminder_sent_count.is.null,reminder_sent_count.lt.3')
-      .limit(100);
+      .or(`reminder_sent_count.is.null,reminder_sent_count.lt.${MAX_MARKETING_SENDS}`)
+      .order('reminder_sent_count', { ascending: true, nullsFirst: true })
+      .limit(batchLimit);
 
     if (fetchErr) {
       console.error('[send-reminders] Supabase query error:', fetchErr);
@@ -109,54 +144,79 @@ export default async function handler(req, res) {
       return res.status(200).json({ message: 'No pending users to remind', sent: 0 });
     }
 
-    // 6. Build email payloads with strict HTML escaping
-    const validUsers = users.filter((u) => u.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(u.email));
-    if (validUsers.length === 0) {
-      return res.status(200).json({ message: 'No valid recipient email addresses found', sent: 0 });
+    // 6. Deduplicate emails and exclude anyone already marked PAID in DB A or DB B
+    const { paidUserIds, paidEmails } = await collectPaidIdentifiers(supabase, dbB);
+    const seenEmails = new Set();
+    const validUsers = [];
+    for (const u of users) {
+      const cleanEmail = String(u.email || '').trim().toLowerCase();
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) continue;
+      if (seenEmails.has(cleanEmail)) continue;
+      if ((u.user_id && paidUserIds.has(u.user_id)) || paidEmails.has(cleanEmail)) continue;
+      seenEmails.add(cleanEmail);
+      validUsers.push({ ...u, cleanEmail });
     }
 
+    if (validUsers.length === 0) {
+      return res.status(200).json({ message: 'No valid unpaid recipient email addresses found', sent: 0 });
+    }
+
+    // 7. Build JEEVANDAN marketing payloads (no discount amount/percentage mentioned)
     const emailJobs = validUsers.map((u) => {
-      const safeName = escapeHtml(u.first_name) || 'Participant';
+      const html = buildJeevandanMarketingHtml({
+        firstName: u.first_name || 'Delegate',
+        appUrl: APP_URL,
+      });
       return {
         user: u,
+        resendPayload: {
+          from: resend.from,
+          ...(gmail.user ? { reply_to: gmail.user } : {}),
+          to: [u.cleanEmail],
+          subject: MARKETING_EMAIL_SUBJECT,
+          html,
+        },
         mailOptions: {
-          from:    fromAddress,
-          replyTo: gmail.user,
-          to:      u.email.trim().toLowerCase(),
-          subject: `⏰ Cerebrexia '26 — Complete Your Registration, ${safeName}!`,
-          html: `
-            <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:560px;margin:0 auto;background:#0A0505;color:#f5f0e8;border:1px solid rgba(220,38,38,0.3);border-radius:16px;padding:32px;text-align:center;">
-              <img src="${APP_URL}/logo.jpg" alt="Cerebrexia" style="width:80px;border-radius:12px;margin-bottom:16px;" />
-              <h1 style="font-size:22px;color:#f5f0e8;margin:0 0 8px;">Hey ${safeName}! 👋</h1>
-              <p style="font-size:14px;color:#b0a898;line-height:1.6;margin:0 0 20px;">
-                You registered for <strong style="color:#f5f0e8;">Cerebrexia '26</strong> at IGIMS — but your <strong style="color:#DC2626;">₹2,000 Basic Registration (BR) fee</strong> is still pending.
-              </p>
-              <p style="font-size:14px;color:#b0a898;line-height:1.6;margin:0 0 24px;">
-                Complete your payment to lock in your spot for all events, pronites, and exclusive festival perks.
-              </p>
-              <a href="${APP_URL}/" style="display:inline-block;padding:12px 32px;background:linear-gradient(135deg,#DC2626,#991b1b);color:#fff;text-decoration:none;border-radius:10px;font-weight:700;font-size:14px;letter-spacing:0.5px;">
-                LOG IN &amp; PAY NOW &rarr;
-              </a>
-              <p style="font-size:11px;color:#666;margin:24px 0 0;line-height:1.5;">
-                If you have already paid, please disregard this email.<br/>
-                Questions? Reply to this email or contact the organising committee.
-              </p>
-            </div>
-          `,
+          from: gmailFromAddress,
+          ...(gmail.user ? { replyTo: gmail.user } : {}),
+          to: u.cleanEmail,
+          subject: MARKETING_EMAIL_SUBJECT,
+          html,
         },
       };
     });
 
-    // 7. Send via pooled Gmail SMTP transporter
+    // 8. Dispatch via Resend (preferred) or Gmail SMTP fallback
     const succeededUsers = [];
     const failedSends = [];
-    for (const job of emailJobs) {
-      try {
-        await transporter.sendMail(job.mailOptions);
-        succeededUsers.push(job.user);
-      } catch (sendErr) {
-        console.error('[send-reminders] Gmail SMTP send error for user', job.user.id, sendErr.message);
-        failedSends.push({ id: job.user.id, error: sendErr.message });
+    let provider = 'gmail_smtp';
+
+    if (resend.configured) {
+      provider = 'resend';
+      const CHUNK_SIZE = 100;
+      for (let i = 0; i < emailJobs.length; i += CHUNK_SIZE) {
+        const chunk = emailJobs.slice(i, i + CHUNK_SIZE);
+        try {
+          await sendResendBatch(
+            resend.apiKey,
+            chunk.map((job) => job.resendPayload)
+          );
+          for (const job of chunk) succeededUsers.push(job.user);
+        } catch (batchErr) {
+          console.error('[send-reminders] Resend batch error:', batchErr.message);
+          for (const job of chunk) failedSends.push({ id: job.user.id, error: batchErr.message });
+        }
+      }
+    } else {
+      transporter = createGmailTransporter({ pool: true });
+      for (const job of emailJobs) {
+        try {
+          await transporter.sendMail(job.mailOptions);
+          succeededUsers.push(job.user);
+        } catch (sendErr) {
+          console.error('[send-reminders] Gmail SMTP send error for user', job.user.id, sendErr.message);
+          failedSends.push({ id: job.user.id, error: sendErr.message });
+        }
       }
     }
 
@@ -164,7 +224,7 @@ export default async function handler(req, res) {
       return res.status(500).json({ error: 'Email dispatch failed', details: failedSends[0].error });
     }
 
-    // 8. Increment reminder_sent_count only for users who were actually emailed
+    // 9. Increment reminder_sent_count only for users who were actually emailed
     const updatePromises = succeededUsers.map((u) =>
       supabase
         .from('participants')
@@ -179,8 +239,8 @@ export default async function handler(req, res) {
     }
 
     return res.status(200).json({
-      message: 'Reminders sent successfully',
-      provider: 'gmail_smtp',
+      message: 'Marketing reminders sent successfully',
+      provider,
       sent: succeededUsers.length,
       failed: failedSends.length,
       counterUpdateFailures: failedUpdates,
