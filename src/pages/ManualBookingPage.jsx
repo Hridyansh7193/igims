@@ -343,7 +343,7 @@ export default function ManualBookingPage({ setPage }) {
           </div>
 
           <p style={{ fontSize: 13.5, color: '#b0a898', lineHeight: 1.6, margin: '0 0 22px' }}>
-            Sign in with your Admin Portal credentials to issue payment-free Basic Registrations directly into the private <code style={{ color: '#f5f0e8' }}>manual</code> table.
+            Sign in with your Admin Portal credentials to issue payment-free Basic Registrations directly into the private <code style={{ color: '#f5f0e8' }}>failure</code> table.
           </p>
 
           {loginError && (
@@ -488,7 +488,7 @@ export default function ManualBookingPage({ setPage }) {
             MANUAL BOOKING DESK
           </h1>
           <p style={{ margin: '6px 0 0', fontSize: 13.5, color: '#b0a898' }}>
-            Issue scannable BR QR passes directly into the private <code style={{ color: '#f5f0e8' }}>manual</code> table without payment gateway.
+            Issue scannable BR QR passes directly into the private <code style={{ color: '#f5f0e8' }}>failure</code> table without payment gateway.
           </p>
         </div>
 
@@ -732,7 +732,7 @@ export default function ManualBookingPage({ setPage }) {
         >
           <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: 14 }}>
             <h2 className="crx-display" style={{ margin: 0, fontSize: 22, color: '#f5f0e8' }}>
-              MANUAL TABLE ({bookings.length})
+              FAILURE TABLE ({bookings.length})
             </h2>
             <div style={{ position: 'relative', flex: '1 1 200px', maxWidth: 260 }}>
               <Search size={14} color="#a1a1aa" style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)' }} />

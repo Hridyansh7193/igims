@@ -26,20 +26,23 @@ function getServiceClient(supabaseUrl, serviceKey) {
   return createClient(supabaseUrl, serviceKey);
 }
 
+const TABLE_NAME = 'failure';
+const CHECKINS_TABLE = 'failure_checkins';
+
 function missingServiceKeyError(res) {
   return res.status(500).json({
-    error: 'Server configuration missing: SUPABASE_SERVICE_ROLE_KEY is required to access the private manual table.',
+    error: 'Server configuration missing: SUPABASE_SERVICE_ROLE_KEY is required to access the private failure table.',
     writeConfigured: false,
   });
 }
 
 function missingTableNotice(err) {
   const msg = String(err?.message || '').toLowerCase();
-  return err?.code === '42P01' || err?.code === 'PGRST205' || msg.includes('public.manual');
+  return err?.code === '42P01' || err?.code === 'PGRST205' || msg.includes('public.failure') || msg.includes('failure');
 }
 
 /**
- * Lists recent entries in the private `manual` table along with daily check-in counts.
+ * Lists recent entries in the private `failure` table along with daily check-in counts.
  */
 export async function handleManualList(req, res, { supabaseUrl, serviceKey }) {
   const writeDb = getServiceClient(supabaseUrl, serviceKey);
@@ -48,31 +51,31 @@ export async function handleManualList(req, res, { supabaseUrl, serviceKey }) {
   try {
     const [manualRes, checkinsRes] = await Promise.all([
       writeDb
-        .from('manual')
+        .from(TABLE_NAME)
         .select('*')
         .order('created_at', { ascending: false })
         .limit(500),
       writeDb
-        .from('manual_checkins')
-        .select('manual_id, event_day, scanned_at'),
+        .from(CHECKINS_TABLE)
+        .select('failure_id, event_day, scanned_at'),
     ]);
 
     if (manualRes.error) {
       if (missingTableNotice(manualRes.error)) {
         return res.status(500).json({
-          error: 'Table `public.manual` does not exist yet. Run supabase/migrations/20261211_create_manual_table.sql in Supabase SQL Editor.',
+          error: 'Table `public.failure` does not exist yet. Run supabase/migrations/20261211_create_failure_table.sql in Supabase SQL Editor.',
         });
       }
-      return res.status(500).json({ error: `Failed loading manual bookings: ${manualRes.error.message}` });
+      return res.status(500).json({ error: `Failed loading bookings: ${manualRes.error.message}` });
     }
 
-    const checkinsByManualId = new Map();
+    const checkinsByFailureId = new Map();
     if (!checkinsRes.error && Array.isArray(checkinsRes.data)) {
       for (const c of checkinsRes.data) {
-        if (!checkinsByManualId.has(c.manual_id)) {
-          checkinsByManualId.set(c.manual_id, []);
+        if (!checkinsByFailureId.has(c.failure_id)) {
+          checkinsByFailureId.set(c.failure_id, []);
         }
-        checkinsByManualId.get(c.manual_id).push({
+        checkinsByFailureId.get(c.failure_id).push({
           event_day: c.event_day,
           scanned_at: c.scanned_at,
         });
@@ -81,7 +84,7 @@ export async function handleManualList(req, res, { supabaseUrl, serviceKey }) {
 
     const bookings = (manualRes.data || []).map((row) => ({
       ...row,
-      checkins: checkinsByManualId.get(row.id) || [],
+      checkins: checkinsByFailureId.get(row.id) || [],
     }));
 
     return res.status(200).json({
@@ -96,7 +99,7 @@ export async function handleManualList(req, res, { supabaseUrl, serviceKey }) {
 }
 
 /**
- * Creates 1 or multiple manual BR passes in `public.manual` (no payment gateway) and emails QR passes.
+ * Creates 1 or multiple manual BR passes in `public.failure` (no payment gateway) and emails QR passes.
  */
 export async function handleManualCreate(req, res, { supabaseUrl, serviceKey, operator }) {
   const writeDb = getServiceClient(supabaseUrl, serviceKey);
@@ -168,14 +171,14 @@ export async function handleManualCreate(req, res, { supabaseUrl, serviceKey, op
   let transporter = null;
   try {
     const { data: inserted, error: insertErr } = await writeDb
-      .from('manual')
+      .from(TABLE_NAME)
       .insert(rowsToInsert)
       .select('*');
 
     if (insertErr) {
       if (missingTableNotice(insertErr)) {
         return res.status(500).json({
-          error: 'Table `public.manual` does not exist yet. Run supabase/migrations/20261211_create_manual_table.sql in Supabase SQL Editor.',
+          error: 'Table `public.failure` does not exist yet. Run supabase/migrations/20261211_create_failure_table.sql in Supabase SQL Editor.',
         });
       }
       return res.status(500).json({ error: `Database error creating manual BR: ${insertErr.message}` });
@@ -199,7 +202,7 @@ export async function handleManualCreate(req, res, { supabaseUrl, serviceKey, op
 
       if (mailRes.success && !mailRes.suppressed) {
         await writeDb
-          .from('manual')
+          .from(TABLE_NAME)
           .update({
             email_sent: true,
             email_message_id: mailRes.messageId || null,
@@ -229,7 +232,7 @@ export async function handleManualCreate(req, res, { supabaseUrl, serviceKey, op
 }
 
 /**
- * Resends QR pass email for an existing `public.manual` record (optionally updating email).
+ * Resends QR pass email for an existing `public.failure` record (optionally updating email).
  */
 export async function handleManualResend(req, res, { supabaseUrl, serviceKey }) {
   const writeDb = getServiceClient(supabaseUrl, serviceKey);
@@ -253,13 +256,13 @@ export async function handleManualResend(req, res, { supabaseUrl, serviceKey }) 
 
   try {
     const { data: ticket, error: findErr } = await writeDb
-      .from('manual')
+      .from(TABLE_NAME)
       .select('*')
       .eq('id', id)
       .maybeSingle();
 
     if (findErr) {
-      return res.status(500).json({ error: `Failed fetching manual ticket: ${findErr.message}` });
+      return res.status(500).json({ error: `Failed fetching ticket: ${findErr.message}` });
     }
     if (!ticket) {
       return res.status(404).json({ error: 'Manual BR ticket not found.' });
@@ -275,7 +278,7 @@ export async function handleManualResend(req, res, { supabaseUrl, serviceKey }) 
     }
 
     const { error: updErr } = await writeDb
-      .from('manual')
+      .from(TABLE_NAME)
       .update({
         attendee_email: updatedTicket.attendee_email,
         email_sent: true,
@@ -301,7 +304,7 @@ export async function handleManualResend(req, res, { supabaseUrl, serviceKey }) 
 }
 
 /**
- * Deletes/revokes a manual BR pass from `public.manual`.
+ * Deletes/revokes a manual BR pass from `public.failure`.
  */
 export async function handleManualDelete(req, res, { supabaseUrl, serviceKey }) {
   const writeDb = getServiceClient(supabaseUrl, serviceKey);
@@ -320,7 +323,7 @@ export async function handleManualDelete(req, res, { supabaseUrl, serviceKey }) 
 
   try {
     const { data, error } = await writeDb
-      .from('manual')
+      .from(TABLE_NAME)
       .delete()
       .eq('id', id)
       .select('id, ticket_number');

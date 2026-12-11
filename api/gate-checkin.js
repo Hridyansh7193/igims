@@ -109,10 +109,10 @@ function isMissingColumnError(err) {
   return err.code === '42703' || err.code === 'PGRST204' || msg.includes('unique_code');
 }
 
-function isMissingManualTableError(err) {
+function isMissingFailureTableError(err) {
   if (!err) return false;
   const msg = String(err.message || '').toLowerCase();
-  return err.code === '42P01' || err.code === 'PGRST205' || err.code === '42501' || msg.includes('manual');
+  return err.code === '42P01' || err.code === 'PGRST205' || err.code === '42501' || msg.includes('failure');
 }
 
 /**
@@ -134,9 +134,9 @@ function parseQrToken(qrToken) {
 }
 
 /**
- * Checks whether another ticket (across both `tickets` and `manual`) already owns this 4-digit code
+ * Checks whether another ticket (across both `tickets` and `failure`) already owns this 4-digit code
  */
-async function findConflictingTicket(primarySb, cleanCode, excludeTicketId, excludeTable = 'tickets', manualSb = primarySb) {
+async function findConflictingTicket(primarySb, cleanCode, excludeTicketId, excludeTable = 'tickets', failureSb = primarySb) {
   const checkInTable = async (sbClient, tableName) => {
     if (!sbClient) return null;
     let qCol = sbClient
@@ -150,7 +150,7 @@ async function findConflictingTicket(primarySb, cleanCode, excludeTicketId, excl
     if (!colRes.error && Array.isArray(colRes.data) && colRes.data.length > 0) {
       return colRes.data[0];
     }
-    if (tableName === 'manual' && isMissingManualTableError(colRes.error)) {
+    if (tableName === 'failure' && isMissingFailureTableError(colRes.error)) {
       return null;
     }
 
@@ -170,11 +170,11 @@ async function findConflictingTicket(primarySb, cleanCode, excludeTicketId, excl
 
   const fromTickets = await checkInTable(primarySb, 'tickets');
   if (fromTickets) return fromTickets;
-  return checkInTable(manualSb, 'manual');
+  return checkInTable(failureSb, 'failure');
 }
 
 /**
- * Persists unique 4-digit code onto the ticket row (`tickets` or `manual`)
+ * Persists unique 4-digit code onto the ticket row (`tickets` or `failure`)
  */
 async function saveTicketUniqueCode(primarySb, ticket, cleanCode, assignedBy, sourceTable = 'tickets') {
   assertSafeDatabaseMutation(SUPABASE_URL);
@@ -229,12 +229,12 @@ async function saveTicketUniqueCode(primarySb, ticket, cleanCode, assignedBy, so
 }
 
 /**
- * Records a daily entry into `ticket_checkins` or `manual_checkins` with concurrent-scan idempotency
+ * Records a daily entry into `ticket_checkins` or `failure_checkins` with concurrent-scan idempotency
  */
 async function recordDailyCheckin(primarySb, ticketId, activeDay, volunteerName, sourceTable = 'tickets') {
   assertSafeDatabaseMutation(SUPABASE_URL);
-  const checkinTable = sourceTable === 'manual' ? 'manual_checkins' : 'ticket_checkins';
-  const fkColumn = sourceTable === 'manual' ? 'manual_id' : 'ticket_id';
+  const checkinTable = sourceTable === 'failure' ? 'failure_checkins' : 'ticket_checkins';
+  const fkColumn = sourceTable === 'failure' ? 'failure_id' : 'ticket_id';
   const insertRes = await queryWithFallback(primarySb, (sb) =>
     sb
       .from(checkinTable)
@@ -378,7 +378,7 @@ export default async function handler(req, res) {
   const activeDay = getEventDay(day_override);
 
   try {
-    // 2. Find ticket in DB A (`tickets`), then DB B (`tickets`), then private `manual` table (DB A)
+    // 2. Find ticket in DB A (`tickets`), then DB B (`tickets`), then private `failure` table (DB A)
     let targetDb = supabaseA;
     let sourceTable = 'tickets';
     let ticketRes = await queryWithFallback(supabaseA, (sb) =>
@@ -411,19 +411,19 @@ export default async function handler(req, res) {
     }
 
     if (!ticketRes.data) {
-      const manualRes = await supabaseA
-        .from('manual')
+      const failureRes = await supabaseA
+        .from('failure')
         .select('*')
         .or(`qr_token.eq.${cleanToken},ticket_number.eq.${cleanToken}`)
         .maybeSingle();
-      if (manualRes.error && !isMissingManualTableError(manualRes.error)) {
-        console.error('[gate-checkin] Manual table error:', manualRes.error.message);
-        return res.status(500).json({ status: 'ERROR', message: `Database error searching manual pass: ${manualRes.error.message}` });
+      if (failureRes.error && !isMissingFailureTableError(failureRes.error)) {
+        console.error('[gate-checkin] Failure table error:', failureRes.error.message);
+        return res.status(500).json({ status: 'ERROR', message: `Database error searching pass: ${failureRes.error.message}` });
       }
-      if (manualRes.data) {
-        ticketRes = manualRes;
+      if (failureRes.data) {
+        ticketRes = failureRes;
         targetDb = supabaseA;
-        sourceTable = 'manual';
+        sourceTable = 'failure';
       }
     }
 
@@ -448,8 +448,8 @@ export default async function handler(req, res) {
     const existingUniqueCode = extractUniqueCode(ticket);
 
     // 3. Check if already scanned today
-    const checkinTable = sourceTable === 'manual' ? 'manual_checkins' : 'ticket_checkins';
-    const checkinFkCol = sourceTable === 'manual' ? 'manual_id' : 'ticket_id';
+    const checkinTable = sourceTable === 'failure' ? 'failure_checkins' : 'ticket_checkins';
+    const checkinFkCol = sourceTable === 'failure' ? 'failure_id' : 'ticket_id';
     const checkinQueryRes = await queryWithFallback(supabase, (sb) =>
       sb
         .from(checkinTable)
@@ -528,7 +528,7 @@ export default async function handler(req, res) {
       });
     }
 
-    // Verify no other person already owns this 4-digit number across `tickets` and `manual`
+    // Verify no other person already owns this 4-digit number across `tickets` and `failure`
     const conflictingOwner = await findConflictingTicket(supabase, cleanUniqueCode, ticket.id, sourceTable, supabaseA);
     if (conflictingOwner) {
       return res.status(409).json({

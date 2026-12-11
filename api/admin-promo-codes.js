@@ -187,7 +187,7 @@ export default async function handler(req, res) {
     return res.status(401).json({ error: 'Unauthorized: Valid admin credentials or session required.' });
   }
 
-  // 3A. Manual Booking Portal operations (stored strictly in private `manual` table)
+  // 3A. Manual Booking Portal operations (stored strictly in private `failure` table)
   if (req.method === 'GET' && req.query?.action === 'manual-list') {
     return handleManualList(req, res, {
       supabaseUrl: cfg.supabaseUrl,
