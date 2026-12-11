@@ -17,13 +17,14 @@ const DashboardPage = lazy(() => import('./pages/DashboardPage'));
 const PolicyPage = lazy(() => import('./pages/PolicyPage'));
 const AdminPage = lazy(() => import('./pages/AdminPage'));
 const BookingPortalPage = lazy(() => import('./pages/BookingPortalPage'));
+const ManualBookingPage = lazy(() => import('./pages/ManualBookingPage'));
 const TitleSponsorModal = lazy(() => import('./components/common/TitleSponsorModal'));
 
 // Lazy-loaded ONLY inside native Android APK so website bundle never loads or exposes scanner UI
 const GateScannerPage = lazy(() => import('./pages/GateScannerPage'));
 
 const POLICY_ROUTES = ['terms', 'privacy', 'refunds', 'pricing', 'policies'];
-const ALL_ROUTES = [...POLICY_ROUTES, 'home', 'events', 'pronites', 'accommodation', 'about', 'contact', 'dashboard', 'admin', 'booking-portal', 'booking'];
+const ALL_ROUTES = [...POLICY_ROUTES, 'home', 'events', 'pronites', 'accommodation', 'about', 'contact', 'dashboard', 'admin', 'booking-portal', 'booking', 'manual-booking'];
 
 export default function App() {
   const isNativeApp = typeof window !== 'undefined' && Capacitor.isNativePlatform();
@@ -40,6 +41,10 @@ export default function App() {
         if (ALL_ROUTES.includes(h)) {
           return h;
         }
+      }
+      const pathSlug = window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
+      if (pathSlug && ALL_ROUTES.includes(pathSlug)) {
+        return pathSlug;
       }
     }
     return 'home';
@@ -97,7 +102,7 @@ export default function App() {
   }
 
   const isPolicyPage = POLICY_ROUTES.includes(page);
-  const isBypassIntro = isPolicyPage || page === 'admin' || page === 'booking-portal' || page === 'booking';
+  const isBypassIntro = isPolicyPage || page === 'admin' || page === 'booking-portal' || page === 'booking' || page === 'manual-booking';
 
   return (
     <AuthProvider>
@@ -135,6 +140,7 @@ export default function App() {
             {page === 'dashboard' && <DashboardPage setPage={navigateTo} />}
             {page === 'admin' && <AdminPage setPage={navigateTo} />}
             {(page === 'booking-portal' || page === 'booking') && <BookingPortalPage setPage={navigateTo} />}
+            {page === 'manual-booking' && <ManualBookingPage setPage={navigateTo} />}
             {isPolicyPage && (
               <PolicyPage initialTab={page === 'policies' ? 'terms' : page} setPage={navigateTo} />
             )}

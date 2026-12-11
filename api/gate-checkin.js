@@ -109,6 +109,12 @@ function isMissingColumnError(err) {
   return err.code === '42703' || err.code === 'PGRST204' || msg.includes('unique_code');
 }
 
+function isMissingManualTableError(err) {
+  if (!err) return false;
+  const msg = String(err.message || '').toLowerCase();
+  return err.code === '42P01' || err.code === 'PGRST205' || err.code === '42501' || msg.includes('manual');
+}
+
 /**
  * Parses and cleans QR token safely (handles URL links, CRX26: prefix, or ticket number)
  */
@@ -128,42 +134,49 @@ function parseQrToken(qrToken) {
 }
 
 /**
- * Checks whether another ticket already owns this 4-digit code
+ * Checks whether another ticket (across both `tickets` and `manual`) already owns this 4-digit code
  */
-async function findConflictingTicket(primarySb, cleanCode, excludeTicketId) {
-  const colRes = await queryWithFallback(primarySb, (sb) =>
-    sb
-      .from('tickets')
+async function findConflictingTicket(primarySb, cleanCode, excludeTicketId, excludeTable = 'tickets', manualSb = primarySb) {
+  const checkInTable = async (sbClient, tableName) => {
+    if (!sbClient) return null;
+    let qCol = sbClient
+      .from(tableName)
       .select('id, attendee_name, ticket_number, unique_code')
-      .eq('unique_code', cleanCode)
-      .neq('id', excludeTicketId)
-      .limit(1)
-  );
+      .eq('unique_code', cleanCode);
+    if (excludeTable === tableName) {
+      qCol = qCol.neq('id', excludeTicketId);
+    }
+    const colRes = await qCol.limit(1);
+    if (!colRes.error && Array.isArray(colRes.data) && colRes.data.length > 0) {
+      return colRes.data[0];
+    }
+    if (tableName === 'manual' && isMissingManualTableError(colRes.error)) {
+      return null;
+    }
 
-  if (!colRes.error && Array.isArray(colRes.data) && colRes.data.length > 0) {
-    return colRes.data[0];
-  }
-
-  const metaRes = await queryWithFallback(primarySb, (sb) =>
-    sb
-      .from('tickets')
+    let qMeta = sbClient
+      .from(tableName)
       .select('id, attendee_name, ticket_number, metadata')
-      .contains('metadata', { unique_code: cleanCode })
-      .neq('id', excludeTicketId)
-      .limit(1)
-  );
+      .contains('metadata', { unique_code: cleanCode });
+    if (excludeTable === tableName) {
+      qMeta = qMeta.neq('id', excludeTicketId);
+    }
+    const metaRes = await qMeta.limit(1);
+    if (!metaRes.error && Array.isArray(metaRes.data) && metaRes.data.length > 0) {
+      return metaRes.data[0];
+    }
+    return null;
+  };
 
-  if (!metaRes.error && Array.isArray(metaRes.data) && metaRes.data.length > 0) {
-    return metaRes.data[0];
-  }
-
-  return null;
+  const fromTickets = await checkInTable(primarySb, 'tickets');
+  if (fromTickets) return fromTickets;
+  return checkInTable(manualSb, 'manual');
 }
 
 /**
- * Persists unique 4-digit code onto the ticket row (column + metadata JSONB with pre-migration fallback)
+ * Persists unique 4-digit code onto the ticket row (`tickets` or `manual`)
  */
-async function saveTicketUniqueCode(primarySb, ticket, cleanCode, assignedBy) {
+async function saveTicketUniqueCode(primarySb, ticket, cleanCode, assignedBy, sourceTable = 'tickets') {
   assertSafeDatabaseMutation(SUPABASE_URL);
   const nowIso = new Date().toISOString();
   const baseMeta = ticket.metadata && typeof ticket.metadata === 'object' ? ticket.metadata : {};
@@ -176,7 +189,7 @@ async function saveTicketUniqueCode(primarySb, ticket, cleanCode, assignedBy) {
 
   let res = await queryWithFallback(primarySb, (sb) =>
     sb
-      .from('tickets')
+      .from(sourceTable)
       .update({
         unique_code: cleanCode,
         unique_code_assigned_at: nowIso,
@@ -197,7 +210,7 @@ async function saveTicketUniqueCode(primarySb, ticket, cleanCode, assignedBy) {
   if (isMissingColumnError(res.error)) {
     res = await queryWithFallback(primarySb, (sb) =>
       sb
-        .from('tickets')
+        .from(sourceTable)
         .update({
           metadata: nextMetadata,
           updated_at: nowIso,
@@ -216,15 +229,17 @@ async function saveTicketUniqueCode(primarySb, ticket, cleanCode, assignedBy) {
 }
 
 /**
- * Records a daily entry into ticket_checkins with concurrent-scan idempotency
+ * Records a daily entry into `ticket_checkins` or `manual_checkins` with concurrent-scan idempotency
  */
-async function recordDailyCheckin(primarySb, ticketId, activeDay, volunteerName) {
+async function recordDailyCheckin(primarySb, ticketId, activeDay, volunteerName, sourceTable = 'tickets') {
   assertSafeDatabaseMutation(SUPABASE_URL);
+  const checkinTable = sourceTable === 'manual' ? 'manual_checkins' : 'ticket_checkins';
+  const fkColumn = sourceTable === 'manual' ? 'manual_id' : 'ticket_id';
   const insertRes = await queryWithFallback(primarySb, (sb) =>
     sb
-      .from('ticket_checkins')
+      .from(checkinTable)
       .insert({
-        ticket_id: ticketId,
+        [fkColumn]: ticketId,
         event_day: activeDay,
         scanned_by: volunteerName,
         gate_location: 'Gate 1 Main',
@@ -363,8 +378,9 @@ export default async function handler(req, res) {
   const activeDay = getEventDay(day_override);
 
   try {
-    // 2. Find ticket in DB A first, then DB B
+    // 2. Find ticket in DB A (`tickets`), then DB B (`tickets`), then private `manual` table (DB A)
     let targetDb = supabaseA;
+    let sourceTable = 'tickets';
     let ticketRes = await queryWithFallback(supabaseA, (sb) =>
       sb
         .from('tickets')
@@ -394,6 +410,23 @@ export default async function handler(req, res) {
       }
     }
 
+    if (!ticketRes.data) {
+      const manualRes = await supabaseA
+        .from('manual')
+        .select('*')
+        .or(`qr_token.eq.${cleanToken},ticket_number.eq.${cleanToken}`)
+        .maybeSingle();
+      if (manualRes.error && !isMissingManualTableError(manualRes.error)) {
+        console.error('[gate-checkin] Manual table error:', manualRes.error.message);
+        return res.status(500).json({ status: 'ERROR', message: `Database error searching manual pass: ${manualRes.error.message}` });
+      }
+      if (manualRes.data) {
+        ticketRes = manualRes;
+        targetDb = supabaseA;
+        sourceTable = 'manual';
+      }
+    }
+
     const supabase = targetDb;
 
     const ticket = ticketRes.data;
@@ -415,11 +448,13 @@ export default async function handler(req, res) {
     const existingUniqueCode = extractUniqueCode(ticket);
 
     // 3. Check if already scanned today
+    const checkinTable = sourceTable === 'manual' ? 'manual_checkins' : 'ticket_checkins';
+    const checkinFkCol = sourceTable === 'manual' ? 'manual_id' : 'ticket_id';
     const checkinQueryRes = await queryWithFallback(supabase, (sb) =>
       sb
-        .from('ticket_checkins')
+        .from(checkinTable)
         .select('id, scanned_at, event_day')
-        .eq('ticket_id', ticket.id)
+        .eq(checkinFkCol, ticket.id)
         .eq('event_day', activeDay)
         .maybeSingle()
     );
@@ -448,7 +483,7 @@ export default async function handler(req, res) {
     // 4. Branch based on whether this person ALREADY has a permanent 4-digit number
     if (existingUniqueCode) {
       // Returning attendee (e.g., Day 2 / Day 3 / Day 4): never prompt for or change the number
-      const checkinRes = await recordDailyCheckin(supabase, ticket.id, activeDay, safeVolunteerName);
+      const checkinRes = await recordDailyCheckin(supabase, ticket.id, activeDay, safeVolunteerName, sourceTable);
       if (checkinRes.alreadyScanned) {
         return res.status(200).json({
           status: 'ALREADY_SCANNED',
@@ -493,8 +528,8 @@ export default async function handler(req, res) {
       });
     }
 
-    // Verify no other person already owns this 4-digit number
-    const conflictingOwner = await findConflictingTicket(supabase, cleanUniqueCode, ticket.id);
+    // Verify no other person already owns this 4-digit number across `tickets` and `manual`
+    const conflictingOwner = await findConflictingTicket(supabase, cleanUniqueCode, ticket.id, sourceTable, supabaseA);
     if (conflictingOwner) {
       return res.status(409).json({
         status: 'CODE_ALREADY_TAKEN',
@@ -504,7 +539,7 @@ export default async function handler(req, res) {
     }
 
     // Save the permanent 4-digit number on this ticket
-    const saveRes = await saveTicketUniqueCode(supabase, ticket, cleanUniqueCode, safeVolunteerName);
+    const saveRes = await saveTicketUniqueCode(supabase, ticket, cleanUniqueCode, safeVolunteerName, sourceTable);
     if (saveRes.conflict) {
       return res.status(409).json({
         status: 'CODE_ALREADY_TAKEN',
@@ -518,11 +553,11 @@ export default async function handler(req, res) {
     }
 
     // Check for concurrent duplicate assignment without column-level unique constraint
-    const postCheckConflict = await findConflictingTicket(supabase, cleanUniqueCode, ticket.id);
+    const postCheckConflict = await findConflictingTicket(supabase, cleanUniqueCode, ticket.id, sourceTable, supabaseA);
     if (postCheckConflict) {
       // Revert our write cleanly if a concurrent request wrote the same code into metadata
       await queryWithFallback(supabase, (sb) =>
-        sb.from('tickets').update({ metadata: ticket.metadata || {} }).eq('id', ticket.id)
+        sb.from(sourceTable).update({ metadata: ticket.metadata || {} }).eq('id', ticket.id)
       ).catch(() => {});
       return res.status(409).json({
         status: 'CODE_ALREADY_TAKEN',
@@ -532,7 +567,7 @@ export default async function handler(req, res) {
     }
 
     // Record daily check-in now that unique code is bound
-    const checkinRes = await recordDailyCheckin(supabase, ticket.id, activeDay, safeVolunteerName);
+    const checkinRes = await recordDailyCheckin(supabase, ticket.id, activeDay, safeVolunteerName, sourceTable);
     if (checkinRes.alreadyScanned) {
       return res.status(200).json({
         status: 'ALREADY_SCANNED',

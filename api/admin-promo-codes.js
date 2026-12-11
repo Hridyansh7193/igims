@@ -8,6 +8,12 @@ import {
 } from './_razorpayRotation.js';
 import { sendTicketEmailDirect } from './_ticketEmail.js';
 import {
+  handleManualList,
+  handleManualCreate,
+  handleManualResend,
+  handleManualDelete,
+} from './_manualBooking.js';
+import {
   sanitizeAlphaNumDash,
   timingSafeMatch,
   signToken,
@@ -179,6 +185,33 @@ export default async function handler(req, res) {
 
   if (!decodedSession && !isDirectAuthed) {
     return res.status(401).json({ error: 'Unauthorized: Valid admin credentials or session required.' });
+  }
+
+  // 3A. Manual Booking Portal operations (stored strictly in private `manual` table)
+  if (req.method === 'GET' && req.query?.action === 'manual-list') {
+    return handleManualList(req, res, {
+      supabaseUrl: cfg.supabaseUrl,
+      serviceKey: cfg.supabaseServiceKey,
+    });
+  }
+  if (req.method === 'POST' && req.body?.action === 'manual-create') {
+    return handleManualCreate(req, res, {
+      supabaseUrl: cfg.supabaseUrl,
+      serviceKey: cfg.supabaseServiceKey,
+      operator: decodedSession?.user || req.body?.admin_username || 'admin',
+    });
+  }
+  if (req.method === 'POST' && req.body?.action === 'manual-resend') {
+    return handleManualResend(req, res, {
+      supabaseUrl: cfg.supabaseUrl,
+      serviceKey: cfg.supabaseServiceKey,
+    });
+  }
+  if (req.method === 'POST' && req.body?.action === 'manual-delete') {
+    return handleManualDelete(req, res, {
+      supabaseUrl: cfg.supabaseUrl,
+      serviceKey: cfg.supabaseServiceKey,
+    });
   }
 
   // 3B. Account B Pause/Resume Switch (admin-only)
