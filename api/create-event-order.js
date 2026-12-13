@@ -73,6 +73,8 @@ export default async function handler(req, res) {
     return res.status(403).json({ error: 'Payments are disabled on this deployment (PAYMENTS_ENABLED=false).' });
   }
 
+  return res.status(403).json({ error: 'Event registrations are now closed.' });
+
   const dbA = getSupabaseAClient();
   const assignedAccount = 'A';
   const rotationIndex = null;
