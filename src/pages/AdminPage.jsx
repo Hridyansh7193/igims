@@ -640,7 +640,7 @@ export default function AdminPage({ setPage }) {
             Account B: <span style={{ color: accountBEnabled ? '#4ade80' : '#f87171' }}>{accountBEnabled ? 'ENABLED' : 'PAUSED'}</span>
           </div>
           <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
-            {accountBEnabled ? '3:1 A-A-A-B rotation active for new orders.' : 'Paused: all new orders route to Account A. Existing Account B webhooks/callbacks remain active.'}
+            {accountBEnabled ? '2:1 A-A-B rotation active for new orders.' : 'Paused: all new orders route to Account A. Existing Account B webhooks/callbacks remain active.'}
             {accountBMeta.updated_by ? ` · Last updated by ${accountBMeta.updated_by}` : ''}
           </div>
         </div>
