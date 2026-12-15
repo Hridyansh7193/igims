@@ -103,7 +103,8 @@ export default async function handler(req, res) {
     return res.status(500).json({ error: 'Database service is not configured on the server.' });
   }
   const portalPromo = String(req.body?.promo_code || req.body?.promoCode || '').trim().toUpperCase();
-  const supabase = portalPromo === 'OFFLINE' ? getSupabaseBClient() : createClient(SUPABASE_URL, SUPABASE_KEY);
+  const isCashDbB = portalPromo === 'OFFLINE' || String(req.body?.payment_mode || '').toUpperCase() === 'CASH';
+  const supabase = isCashDbB ? getSupabaseBClient() : createClient(SUPABASE_URL, SUPABASE_KEY);
   if (!supabase) {
     return res.status(500).json({ error: 'Database B is not configured on the server.' });
   }
