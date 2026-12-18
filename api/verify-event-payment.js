@@ -144,7 +144,9 @@ export default async function handler(req, res) {
         client.from('sports_registrations').select('*').eq('user_id', user.id),
         client.from('cultural_registrations').select('*').eq('user_id', user.id),
         client.from('event_form_responses').select('*').eq('user_id', user.id),
-        client.from('tickets').select('*').eq('user_id', user.id),
+        user.email
+          ? client.from('tickets').select('*').or(`user_id.eq.${user.id},attendee_email.ilike.${user.email}`)
+          : client.from('tickets').select('*').eq('user_id', user.id),
       ]);
       const tag = (rows) => (rows || []).map((r) => ({ ...r, source_db: sourceDb }));
       return {
