@@ -98,6 +98,7 @@ async function postGateCheckin(payload, gateToken) {
     };
     if (GATE_API_KEY) headers['x-gate-api-key'] = GATE_API_KEY;
 
+    const tApiStart = performance.now();
     const res = await fetch(GATE_API_ENDPOINT, {
       method: 'POST',
       headers,
@@ -105,6 +106,7 @@ async function postGateCheckin(payload, gateToken) {
     });
 
     const data = await res.json().catch(() => ({}));
+    console.log(`[GateScanner Timing] Validation API response: ${Math.round(performance.now() - tApiStart)}ms`);
     if (res.status === 401) {
       return {
         status: 'UNAUTHORIZED',
