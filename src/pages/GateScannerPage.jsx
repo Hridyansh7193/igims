@@ -186,7 +186,7 @@ export default function GateScannerPage() {
         scannerRef.current = html5QrCode;
 
         const config = {
-          fps: 15,
+          fps: 25,
           qrbox: { width: 250, height: 250 },
           aspectRatio: 1.0,
         };

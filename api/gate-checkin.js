@@ -381,33 +381,36 @@ export default async function handler(req, res) {
     // 2. Find ticket in DB A (`tickets`), then DB B (`tickets`), then private `failure` table (DB A)
     let targetDb = supabaseA;
     let sourceTable = 'tickets';
-    let ticketRes = await queryWithFallback(supabaseA, (sb) =>
-      sb
-        .from('tickets')
-        .select('*')
-        .or(`qr_token.eq.${cleanToken},ticket_number.eq.${cleanToken}`)
-        .maybeSingle()
-    );
+    const [ticketResA, ticketResB] = await Promise.all([
+      queryWithFallback(supabaseA, (sb) =>
+        sb
+          .from('tickets')
+          .select('*')
+          .or(`qr_token.eq.${cleanToken},ticket_number.eq.${cleanToken}`)
+          .maybeSingle()
+      ),
+      supabaseB
+        ? supabaseB
+            .from('tickets')
+            .select('*')
+            .or(`qr_token.eq.${cleanToken},ticket_number.eq.${cleanToken}`)
+            .maybeSingle()
+        : Promise.resolve({ data: null, error: null }),
+    ]);
 
-    if (ticketRes.error) {
-      console.error('[gate-checkin] Database A error:', ticketRes.error.message);
-      return res.status(500).json({ status: 'ERROR', message: `Database error searching ticket: ${ticketRes.error.message}` });
+    if (ticketResA.error) {
+      console.error('[gate-checkin] Database A error:', ticketResA.error.message);
+      return res.status(500).json({ status: 'ERROR', message: `Database error searching ticket: ${ticketResA.error.message}` });
+    }
+    if (ticketResB.error) {
+      console.error('[gate-checkin] Database B error:', ticketResB.error.message);
+      return res.status(500).json({ status: 'ERROR', message: `Database error searching ticket: ${ticketResB.error.message}` });
     }
 
-    if (!ticketRes.data && supabaseB) {
-      const ticketResB = await supabaseB
-        .from('tickets')
-        .select('*')
-        .or(`qr_token.eq.${cleanToken},ticket_number.eq.${cleanToken}`)
-        .maybeSingle();
-      if (ticketResB.error) {
-        console.error('[gate-checkin] Database B error:', ticketResB.error.message);
-        return res.status(500).json({ status: 'ERROR', message: `Database error searching ticket: ${ticketResB.error.message}` });
-      }
-      if (ticketResB.data) {
-        ticketRes = ticketResB;
-        targetDb = supabaseB;
-      }
+    let ticketRes = ticketResA;
+    if (!ticketResA.data && ticketResB.data) {
+      ticketRes = ticketResB;
+      targetDb = supabaseB;
     }
 
     if (!ticketRes.data) {
